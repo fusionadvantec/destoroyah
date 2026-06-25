@@ -1,0 +1,133 @@
+// backend/src/routes/agentic.js
+import { Router } from "express";
+import { db, redis } from "../index.js";
+import { randomUUID } from "crypto";
+
+const router = Router();
+const MCP_PYTHON_URL = process.env.MCP_PYTHON_URL || "http://mcp-python:8088";
+
+// fetch พร้อม timeout ที่กำหนดเองได้
+function fetchWithTimeout(url, options = {}, timeoutMs = 600000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  return fetch(url, { ...options, signal: controller.signal })
+    .finally(() => clearTimeout(timer));
+}
+
+router.post("/scan", async (req, res) => {
+  const { projectName, targets, objective } = req.body;
+  if (!targets?.length) return res.status(400).json({ error: "targets required" });
+
+  const scanId = randomUUID();
+  await db.query(
+    `INSERT INTO scans (id, project_name, targets, scan_type, tools, intensity, status)
+     VALUES ($1,$2,$3,'agentic',$4,'normal','queued')`,
+    [scanId, projectName || "Agentic Scan", targets, ["agentic"]]
+  );
+
+  res.json({ scanId, status: "queued", mode: "agentic" });
+  runAgenticPipeline(scanId, targets, objective).catch(console.error);
+});
+
+router.get("/status/:scanId", async (req, res) => {
+  try {
+    // timeout 10 วินาทีพอ เพราะแค่ query status
+    const resp = await fetchWithTimeout(
+      `${MCP_PYTHON_URL}/agent/status/${req.params.scanId}`,
+      {},
+      10000
+    );
+    res.json(await resp.json());
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+async function runAgenticPipeline(scanId, targets, objective) {
+  const publish = (event, data) =>
+    redis.publish(`scan:${scanId}`, JSON.stringify({ event, ...data }));
+
+  try {
+    await db.query("UPDATE scans SET status='running', started_at=NOW() WHERE id=$1", [scanId]);
+    await publish("status", { status: "running", mode: "agentic" });
+
+    // start agent — timeout 30 วินาทีพอสำหรับ start
+    const startResp = await fetchWithTimeout(
+      `${MCP_PYTHON_URL}/agent/run`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          scan_id: scanId,
+          targets,
+          objective: objective || "สแกน target ที่กำหนดด้วย tools ที่เหมาะสม",
+        }),
+      },
+      30000
+    );
+
+    if (!startResp.ok) throw new Error(`Agent start failed: ${startResp.status}`);
+
+    // poll จนกว่าจะเสร็จ — แต่ละ poll timeout 15 วินาที
+    // รวม max 200 polls × 3 วินาที = 10 นาที
+    const maxPolls = 200;
+    let result = null;
+
+    for (let i = 0; i < maxPolls; i++) {
+      await new Promise(r => setTimeout(r, 3000));
+
+      let status;
+      try {
+        const statusResp = await fetchWithTimeout(
+          `${MCP_PYTHON_URL}/agent/status/${scanId}`,
+          {},
+          15000  // timeout 15 วินาทีต่อ poll
+        );
+        status = await statusResp.json();
+      } catch (pollErr) {
+        // poll timeout ไม่ถือเป็น fatal — ลอง poll ต่อไป
+        console.warn(`[agentic] poll ${i} timeout, retrying...`);
+        continue;
+      }
+
+      if (status.status === "done") {
+        result = status.result;
+
+        for (const tc of result.tool_calls || []) {
+          const rawText = tc.result?.raw_output || JSON.stringify(tc.result || {}, null, 2);
+          await db.query(
+            `INSERT INTO scan_outputs (id, scan_id, tool, target, raw_output)
+             VALUES ($1,$2,$3,$4,$5)`,
+            [randomUUID(), scanId, tc.tool, tc.args?.target || "", rawText]
+          );
+          await publish("tool_done", {
+            tool: tc.tool,
+            target: tc.args?.target || "",
+            output: rawText.slice(0, 1000),
+            agentic: true,
+          });
+        }
+        break;
+      }
+
+      if (status.status === "error") {
+        throw new Error(status.error || "Agent failed");
+      }
+    }
+
+    if (!result) throw new Error("Agent timeout — ไม่เสร็จภายใน 10 นาที");
+
+    await db.query(
+      `UPDATE scans SET status='done', completed_at=NOW(), agent_summary=$2 WHERE id=$1`,
+      [scanId, result.final_message || ""]
+    );
+    await publish("status", { status: "done", agentSummary: result.final_message });
+
+  } catch (err) {
+    console.error("[agentic] error:", err.message);
+    await db.query("UPDATE scans SET status='error' WHERE id=$1", [scanId]);
+    await publish("status", { status: "error", message: err.message });
+  }
+}
+
+export default router;

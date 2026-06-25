@@ -1,0 +1,18 @@
+{
+  "_comment": "วางไฟล์นี้รวมกับ config เดิมของคุณที่ claude_desktop_config.json",
+  "_locations": {
+    "mac": "~/Library/Application Support/Claude/claude_desktop_config.json",
+    "windows": "%APPDATA%\\Claude\\claude_desktop_config.json"
+  },
+  "mcpServers": {
+    "pentestai": {
+      "command": "python",
+      "args": [
+        "/absolute/path/to/pentestai-ollama/mcp-server-python/src/mcp_server.py"
+      ],
+      "env": {
+        "PYTHONPATH": "/absolute/path/to/pentestai-ollama/mcp-server-python/src"
+      }
+    }
+  }
+}

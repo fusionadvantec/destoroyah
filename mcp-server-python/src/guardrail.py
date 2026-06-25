@@ -1,0 +1,104 @@
+# src/guardrail.py
+"""
+Guardrail: target ต้องมาจาก user เท่านั้น — AI เปลี่ยน/เพิ่ม target เองไม่ได้
+
+วิธีทำงาน:
+1. ตอน user สร้าง scan → backend เรียก register_scan_targets() เก็บ allowlist
+2. ทุกครั้งที่ AI เรียก tool → validate_target() เช็คว่า target อยู่ใน allowlist ไหม
+3. ถ้าไม่อยู่ → ปฏิเสธทันที ไม่ส่งต่อไป Kali
+"""
+import re
+import time
+import ipaddress
+from dataclasses import dataclass, field
+
+
+@dataclass
+class ScanSession:
+    """หนึ่ง session ต่อหนึ่ง scan ที่ user สร้าง"""
+    scan_id: str
+    allowed_targets: list[str]
+    created_at: float = field(default_factory=time.time)
+    ttl_seconds: int = 3600  # session หมดอายุใน 1 ชม.
+
+    def is_expired(self) -> bool:
+        return (time.time() - self.created_at) > self.ttl_seconds
+
+
+class TargetGuardrail:
+    """
+    In-memory registry ของ scan sessions และ target ที่อนุญาต
+    Production ควรย้ายไป Redis เพื่อ persist ข้าม restart
+    """
+
+    def __init__(self):
+        self._sessions: dict[str, ScanSession] = {}
+
+    def register_scan(self, scan_id: str, targets: list[str]) -> None:
+        """เรียกตอน user สร้าง scan ใหม่ — ล็อก target ที่อนุญาตไว้"""
+        cleaned = [self._normalize(t) for t in targets]
+        self._sessions[scan_id] = ScanSession(scan_id=scan_id, allowed_targets=cleaned)
+
+    def validate_target(self, scan_id: str, target: str) -> tuple[bool, str]:
+        """
+        เช็คว่า target ที่ AI ขอ scan อยู่ใน allowlist ของ scan_id นี้ไหม
+        return (is_allowed, reason)
+        """
+        session = self._sessions.get(scan_id)
+        if session is None:
+            return False, f"Unknown scan_id: {scan_id} — ต้อง register_scan ก่อน"
+
+        if session.is_expired():
+            return False, f"Scan session {scan_id} หมดอายุแล้ว (เกิน {session.ttl_seconds}s)"
+
+        normalized = self._normalize(target)
+
+        # เช็คตรงตัว หรือ subdomain/IP ที่อยู่ใน CIDR range ที่อนุญาต
+        for allowed in session.allowed_targets:
+            if self._target_matches(normalized, allowed):
+                return True, "ok"
+
+        return False, (
+            f"Target '{target}' ไม่อยู่ใน allowlist ของ scan นี้ "
+            f"(อนุญาตเฉพาะ: {', '.join(session.allowed_targets)})"
+        )
+
+    def _normalize(self, target: str) -> str:
+        """ลบ http:// https:// path และ trailing slash ออก"""
+        t = re.sub(r"^https?://", "", target.strip())
+        t = t.split("/")[0]
+        return t.lower()
+
+    def _target_matches(self, target: str, allowed: str) -> bool:
+        # ตรงตัวเป๊ะ
+        if target == allowed:
+            return True
+
+        # ลอง match แบบ CIDR (เช่น allowed = "10.0.0.0/24")
+        try:
+            if "/" in allowed:
+                network = ipaddress.ip_network(allowed, strict=False)
+                ip = ipaddress.ip_address(target)
+                if ip in network:
+                    return True
+        except ValueError:
+            pass
+
+        # ลอง match wildcard domain (เช่น allowed = "*.example.com")
+        if allowed.startswith("*."):
+            domain_suffix = allowed[1:]  # ".example.com"
+            if target.endswith(domain_suffix) or target == allowed[2:]:
+                return True
+
+        return False
+
+    def cleanup_expired(self) -> int:
+        """ลบ session ที่หมดอายุ — เรียกเป็น periodic job"""
+        expired = [sid for sid, s in self._sessions.items() if s.is_expired()]
+        for sid in expired:
+            del self._sessions[sid]
+        return len(expired)
+
+
+# Singleton instance ใช้ร่วมกันทั้งโปรเซส
+guardrail = TargetGuardrail()

@@ -1,0 +1,19 @@
+# docker-compose.gpu.yml — เปิดใช้เมื่อมี Nvidia GPU ที่ support แล้วเท่านั้น
+# วิธีใช้: docker compose -f docker-compose.yml -f docker-compose.gpu.yml up
+#
+# ก่อนใช้ต้องติดตั้ง:
+# 1. Nvidia driver บน Windows
+# 2. CUDA toolkit
+# 3. nvidia-container-toolkit
+
+version: "3.9"
+
+services:
+  ollama:
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]

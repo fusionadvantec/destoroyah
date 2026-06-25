@@ -1,0 +1,276 @@
+"use client";
+import { Suspense, useState } from "react";
+import { useRouter } from "next/navigation";
+import { api } from "../../lib/api";
+import { ChevronRight, ChevronLeft, Target, Cpu, FileCheck, Play, X } from "lucide-react";
+
+const TOOLS_LIST = ["nmap","nikto","gobuster","sqlmap","whatweb","dnsrecon"];
+const SCAN_TYPES = [
+  { id: "quick",  label: "Quick Scan",   desc: "Port scan + fingerprint · ~10 min", tools: ["nmap","whatweb"] },
+  { id: "full",   label: "Full Pentest", desc: "ทุก tools + AI analysis · ~60 min", tools: TOOLS_LIST },
+  { id: "webapp", label: "Web App Scan", desc: "SQLi, XSS, misconfig · ~30 min",    tools: ["nikto","gobuster","sqlmap","whatweb"] },
+  { id: "agentic", label: "🤖 Agentic (AI เลือกเอง)", desc: "AI ตัดสินใจเรียก tool เอง · ~15-30 min", tools: [] },
+];
+const EST = { quick: "~10 min", full: "~60 min", webapp: "~30 min", agentic: "~15-30 min" };
+
+function NewScanContent() {
+  const router = useRouter();
+  const [step, setStep] = useState(1);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const [form, setForm] = useState({
+    projectName: "", targets: [], targetInput: "",
+    scanType: "quick", tools: ["nmap","whatweb"],
+    intensity: "normal", inScope: "", outScope: "", authorized: false,
+  });
+
+  const set = (k, v) => setForm(f => ({ ...f, [k]: v }));
+
+  const addTarget = () => {
+    const v = form.targetInput.trim();
+    if (v && !form.targets.includes(v)) set("targets", [...form.targets, v]);
+    set("targetInput", "");
+  };
+
+  const selectScanType = (id) => {
+    const t = SCAN_TYPES.find(s => s.id === id);
+    set("scanType", id); set("tools", t.tools);
+  };
+
+  const toggleTool = (tool) => set("tools",
+    form.tools.includes(tool) ? form.tools.filter(t => t !== tool) : [...form.tools, tool]
+  );
+
+  const submit = async () => {
+    if (!form.authorized) { setError("ต้องยืนยันสิทธิ์ก่อน"); return; }
+    setLoading(true);
+    try {
+      let scanId;
+      if (form.scanType === "agentic") {
+        // Agentic mode — AI เลือก tool เอง ผ่าน Python MCP agent
+        const res = await api.createAgenticScan({
+          projectName: form.projectName,
+          targets: form.targets,
+          objective: "หาช่องโหว่ความปลอดภัยทั้งหมดบน target ที่กำหนด เลือก tool ที่เหมาะสมเอง",
+        });
+        scanId = res.scanId;
+      } else {
+        const res = await api.createScan({
+          projectName: form.projectName, targets: form.targets,
+          scanType: form.scanType, tools: form.tools,
+          intensity: form.intensity, inScope: form.inScope, outScope: form.outScope,
+        });
+        scanId = res.scanId;
+      }
+      router.push(`/scans/${scanId}`);
+    } catch (e) { setError(e.message); setLoading(false); }
+  };
+
+  const stepLabels = ["Target","Scan type","Authorization","Confirm"];
+
+  return (
+    <div style={{ maxWidth: 640, margin: "0 auto" }}>
+      <div style={{ marginBottom: "1.5rem" }}>
+        <h1 style={{ fontSize: 22, fontWeight: 600, marginBottom: 4 }}>New scan</h1>
+        <p style={{ color: "var(--text2)", fontSize: 13 }}>กรอกข้อมูล target และเลือก tools ที่ต้องการ</p>
+      </div>
+
+      {/* Steps */}
+      <div style={{ display: "flex", alignItems: "center", marginBottom: "1.5rem" }}>
+        {stepLabels.map((label, i) => {
+          const n = i + 1;
+          return (
+            <div key={n} style={{ display: "flex", alignItems: "center", flex: n < 4 ? 1 : 0 }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                <div style={{
+                  width: 24, height: 24, borderRadius: "50%", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 11, fontWeight: 600,
+                  background: step > n ? "#639922" : step === n ? "#378add" : "var(--bg3)",
+                  color: step >= n ? "white" : "var(--text2)",
+                  border: step < n ? "1px solid var(--border)" : "none",
+                }}>
+                  {step > n ? "✓" : n}
+                </div>
+                <span style={{ fontSize: 12, color: step === n ? "var(--text)" : "var(--text2)", fontWeight: step === n ? 500 : 400 }}>{label}</span>
+              </div>
+              {n < 4 && <div style={{ flex: 1, height: 1, background: "var(--border)", margin: "0 10px" }} />}
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Step 1 */}
+      {step === 1 && (
+        <div className="card">
+          <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 16, color: "var(--text2)", fontSize: 12, fontWeight: 500, textTransform: "uppercase", letterSpacing: "0.04em" }}>
+            <Target size={13} /> Project & Target
+          </div>
+          <div style={{ marginBottom: 14 }}>
+            <label style={{ display: "block", fontSize: 13, fontWeight: 500, marginBottom: 6 }}>Project name</label>
+            <input value={form.projectName} onChange={e => set("projectName", e.target.value)} placeholder="e.g. ACME Corp Q3 Assessment" />
+          </div>
+          <div style={{ marginBottom: 14 }}>
+            <label style={{ display: "block", fontSize: 13, fontWeight: 500, marginBottom: 6 }}>Targets <span style={{ color: "var(--text2)", fontWeight: 400 }}>(กด Enter เพื่อเพิ่ม)</span></label>
+            <div style={{ minHeight: 44, border: "1px solid var(--border)", borderRadius: 6, background: "var(--bg3)", padding: "6px 10px", display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center" }}
+              onClick={() => document.getElementById("t-input").focus()}>
+              {form.targets.map(t => (
+                <span key={t} style={{ display: "flex", alignItems: "center", gap: 4, background: "var(--brand-dim)", color: "#7db8f0", fontSize: 12, padding: "2px 8px", borderRadius: 999 }}>
+                  {t}
+                  <button onClick={() => set("targets", form.targets.filter(x => x !== t))} style={{ background: "none", border: "none", cursor: "pointer", color: "#7db8f0", padding: 0 }}><X size={12} /></button>
+                </span>
+              ))}
+              <input id="t-input" value={form.targetInput}
+                onChange={e => set("targetInput", e.target.value)}
+                onKeyDown={e => e.key === "Enter" && (e.preventDefault(), addTarget())}
+                placeholder={form.targets.length === 0 ? "192.168.1.1 หรือ https://example.com" : ""}
+                style={{ border: "none", background: "transparent", padding: 0, minWidth: 180, flex: 1, outline: "none", color: "var(--text)" }} />
+            </div>
+          </div>
+          <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 20 }}>
+            <button className="btn btn-primary" onClick={() => setStep(2)} disabled={!form.projectName || form.targets.length === 0}>
+              ถัดไป <ChevronRight size={14} />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Step 2 */}
+      {step === 2 && (
+        <div className="card">
+          <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 16, color: "var(--text2)", fontSize: 12, fontWeight: 500, textTransform: "uppercase", letterSpacing: "0.04em" }}>
+            <Cpu size={13} /> Scan type & Tools
+          </div>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(4,1fr)", gap: 8, marginBottom: 16 }}>
+            {SCAN_TYPES.map(t => (
+              <div key={t.id} onClick={() => selectScanType(t.id)} style={{
+                border: `2px solid ${form.scanType === t.id ? "var(--brand)" : "var(--border)"}`,
+                borderRadius: 8, padding: 12, cursor: "pointer",
+                background: form.scanType === t.id ? "var(--brand-dim)" : "var(--bg3)",
+              }}>
+                <div style={{ fontSize: 13, fontWeight: 500, marginBottom: 4, color: form.scanType === t.id ? "#7db8f0" : "var(--text)" }}>{t.label}</div>
+                <div style={{ fontSize: 11, color: "var(--text2)", lineHeight: 1.5 }}>{t.desc}</div>
+              </div>
+            ))}
+          </div>
+          {form.scanType === "agentic" ? (
+            <div style={{ background: "var(--brand-dim)", border: "1px solid var(--brand)", borderRadius: 8, padding: "12px 14px" }}>
+              <div style={{ fontSize: 13, fontWeight: 500, color: "#7db8f0", marginBottom: 6 }}>🤖 Agentic Mode</div>
+              <p style={{ fontSize: 12, color: "#8b949e", lineHeight: 1.6 }}>
+                AI จะตัดสินใจเองว่าจะเรียก tool ไหนและลำดับไหน (nmap, nikto, gobuster, sqlmap, whatweb, dnsrecon)
+                โดย <b style={{ color: "#7db8f0" }}>target ถูกล็อกตายตัว</b> — AI ไม่สามารถ scan เป้าหมายอื่นนอกจากที่คุณกำหนดได้
+              </p>
+            </div>
+          ) : (
+            <>
+              <label style={{ display: "block", fontSize: 13, fontWeight: 500, marginBottom: 8 }}>Tools</label>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(2,1fr)", gap: 6, marginBottom: 16 }}>
+                {TOOLS_LIST.map(tool => {
+                  const on = form.tools.includes(tool);
+                  return (
+                    <div key={tool} onClick={() => toggleTool(tool)} style={{
+                      display: "flex", alignItems: "center", gap: 8, padding: "8px 10px",
+                      border: `1px solid ${on ? "var(--brand)" : "var(--border)"}`,
+                      borderRadius: 6, cursor: "pointer",
+                      background: on ? "var(--brand-dim)" : "var(--bg3)",
+                      fontSize: 13, color: on ? "#7db8f0" : "var(--text2)",
+                    }}>
+                      <div style={{ width: 16, height: 16, borderRadius: 3, background: on ? "var(--brand)" : "transparent", border: `1px solid ${on ? "var(--brand)" : "var(--border)"}`, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 10, color: "white" }}>
+                        {on && "✓"}
+                      </div>
+                      {tool}
+                    </div>
+                  );
+                })}
+              </div>
+              <label style={{ display: "block", fontSize: 13, fontWeight: 500, marginBottom: 8 }}>Intensity</label>
+              <div style={{ display: "flex", gap: 8 }}>
+                {["stealth","normal","aggressive"].map(i => (
+                  <div key={i} onClick={() => set("intensity", i)} style={{
+                    flex: 1, padding: 8, borderRadius: 6, cursor: "pointer", textAlign: "center",
+                    border: `1px solid ${form.intensity === i ? "var(--brand)" : "var(--border)"}`,
+                    background: form.intensity === i ? "var(--brand-dim)" : "var(--bg3)",
+                    color: form.intensity === i ? "#7db8f0" : "var(--text2)",
+                  }}>
+                    <div style={{ fontSize: 13, fontWeight: 500, marginBottom: 2, textTransform: "capitalize" }}>{i}</div>
+                    <div style={{ fontSize: 11 }}>{i === "stealth" ? "ช้า เงียบ" : i === "normal" ? "สมดุล" : "เร็ว ดัง"}</div>
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
+          <div style={{ display: "flex", justifyContent: "space-between", marginTop: 20 }}>
+            <button className="btn btn-ghost" onClick={() => setStep(1)}><ChevronLeft size={14} /> ย้อนกลับ</button>
+            <button className="btn btn-primary" onClick={() => setStep(3)}>ถัดไป <ChevronRight size={14} /></button>
+          </div>
+        </div>
+      )}
+
+      {/* Step 3 */}
+      {step === 3 && (
+        <div className="card">
+          <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 16, color: "var(--text2)", fontSize: 12, fontWeight: 500, textTransform: "uppercase", letterSpacing: "0.04em" }}>
+            <FileCheck size={13} /> Authorization
+          </div>
+          <div style={{ background: "#3d2a0a", border: "1px solid #6b4910", borderRadius: 8, padding: "12px 14px", display: "flex", gap: 10, marginBottom: 16 }}>
+            <span style={{ color: "#ef9f27" }}>⚠</span>
+            <p style={{ fontSize: 13, color: "#fbbf72", lineHeight: 1.6 }}>ต้องมีเอกสารยืนยันสิทธิ์ก่อน scan ทุกครั้ง การ scan โดยไม่ได้รับอนุญาตเป็นความผิดทางกฎหมาย</p>
+          </div>
+          <div style={{ marginBottom: 14 }}>
+            <label style={{ display: "block", fontSize: 13, fontWeight: 500, marginBottom: 6 }}>In-scope</label>
+            <textarea rows={3} value={form.inScope} onChange={e => set("inScope", e.target.value)} placeholder={"*.acme-corp.com\n10.0.0.0/24"} style={{ resize: "vertical" }} />
+          </div>
+          <div style={{ marginBottom: 16 }}>
+            <label style={{ display: "block", fontSize: 13, fontWeight: 500, marginBottom: 6 }}>Out-of-scope</label>
+            <textarea rows={2} value={form.outScope} onChange={e => set("outScope", e.target.value)} placeholder={"mail.acme-corp.com"} style={{ resize: "vertical" }} />
+          </div>
+          <div style={{ display: "flex", alignItems: "flex-start", gap: 10 }}>
+            <input type="checkbox" id="auth" checked={form.authorized} onChange={e => set("authorized", e.target.checked)} style={{ width: 16, height: 16, marginTop: 2, cursor: "pointer" }} />
+            <label htmlFor="auth" style={{ fontSize: 13, lineHeight: 1.6, cursor: "pointer" }}>ข้าพเจ้ายืนยันว่าได้รับอนุญาตจากเจ้าของระบบ และรับผิดชอบต่อการ scan นี้ทั้งหมด</label>
+          </div>
+          <div style={{ display: "flex", justifyContent: "space-between", marginTop: 20 }}>
+            <button className="btn btn-ghost" onClick={() => setStep(2)}><ChevronLeft size={14} /> ย้อนกลับ</button>
+            <button className="btn btn-primary" onClick={() => setStep(4)} disabled={!form.authorized}>ถัดไป <ChevronRight size={14} /></button>
+          </div>
+        </div>
+      )}
+
+      {/* Step 4 */}
+      {step === 4 && (
+        <div className="card">
+          <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 16, color: "var(--text2)", fontSize: 12, fontWeight: 500, textTransform: "uppercase", letterSpacing: "0.04em" }}>
+            <Play size={13} /> สรุปก่อนเริ่ม scan
+          </div>
+          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13, marginBottom: 16 }}>
+            {[
+              ["Project", form.projectName],
+              ["Target", form.targets.join(", ")],
+              ["Scan type", SCAN_TYPES.find(t => t.id === form.scanType)?.label],
+              ["Tools", form.tools.join(", ")],
+              ["Intensity", form.intensity],
+              ["Est. time", EST[form.scanType]],
+            ].map(([k, v]) => (
+              <tr key={k}>
+                <td style={{ padding: "8px 12px", background: "var(--bg3)", color: "var(--text2)", fontSize: 12, borderBottom: "1px solid var(--border)", width: 120 }}>{k}</td>
+                <td style={{ padding: "8px 12px", borderBottom: "1px solid var(--border)" }}>{v}</td>
+              </tr>
+            ))}
+          </table>
+          {error && <div style={{ background: "#3d1a1a", border: "1px solid #6b2020", borderRadius: 6, padding: "10px 14px", marginBottom: 12, fontSize: 13, color: "#e24b4a" }}>{error}</div>}
+          <div style={{ display: "flex", justifyContent: "space-between" }}>
+            <button className="btn btn-ghost" onClick={() => setStep(3)}><ChevronLeft size={14} /> ย้อนกลับ</button>
+            <button className="btn btn-primary" onClick={submit} disabled={loading} style={{ minWidth: 120 }}>
+              {loading ? "กำลังเริ่ม..." : <><Play size={14} /> เริ่ม scan</>}
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default function NewScanPage() {
+  return (
+    <Suspense fallback={<div style={{ color: "var(--text2)", padding: 40 }}>Loading...</div>}>
+      <NewScanContent />
+    </Suspense>
+  );
+}
