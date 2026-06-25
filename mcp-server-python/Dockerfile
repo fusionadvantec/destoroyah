@@ -3,7 +3,7 @@ FROM python:3.12-slim
 WORKDIR /app
 
 # pip trust config (เผื่อ network เดียวกับที่เจอปัญหา SSL ใน Node ก่อนหน้า)
-RUN apt-get update && apt-get install -y --no-install-recommends curl && rm -rf /var/lib/apt/lists/*
+# RUN apt-get update && apt-get install -y --no-install-recommends curl && rm -rf /var/lib/apt/lists/*
 RUN pip config set global.trusted-host "pypi.org files.pythonhosted.org pypi.python.org"
 
 COPY requirements.txt .
