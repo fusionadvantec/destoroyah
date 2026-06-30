@@ -21,13 +21,13 @@ src/app/
 Next.js 14 บังคับว่า **ทุก hook ที่ใช้ `useSearchParams()`, `useParams()`, `useRouter()` ต้องอยู่ใน `<Suspense>`** ไม่งั้น build จะ fail ด้วย error `should be wrapped in a suspense boundary`
 
 ```jsx
-// ❌ ผิด — build fail
+// ผิด — build fail
 export default function Page() {
   const params = useSearchParams();
   ...
 }
 
-// ✅ ถูก — แยก component แล้วครอบ
+// ถูก — แยก component แล้วครอบ
 function PageContent() {
   const params = useSearchParams();
   ...

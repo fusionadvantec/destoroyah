@@ -14,7 +14,7 @@ reports        (id, scan_id UNIQUE, content JSONB, generated_at)
 
 **ไม่มี `findings` table แล้ว** — ถ้าเห็น migration หรือ query เก่าอ้างถึง `findings`, `severity`, `cvss` ให้รู้ว่าเป็นโค้ดเก่าก่อนตัด severity logic ออก ต้องลบทิ้ง
 
-## ⚠️ กฎเหล็ก — ต้อง `down -v` ทุกครั้งที่แก้ schema
+## กฎเหล็ก — ต้อง `down -v` ทุกครั้งที่แก้ schema
 
 Postgres volume (`postgres_data`) เก็บ schema และ password เดิมไว้ข้าม restart
 ถ้าแก้ `init.sql` หรือเปลี่ยน `DB_PASSWORD` ใน `.env` แล้ว **แค่ restart container ไม่พอ**
@@ -33,10 +33,10 @@ docker compose up --build
 
 PostgreSQL 16 ต้อง cast เป็น `bytea` ก่อนใช้ `sha256()`:
 ```sql
--- ✅ ถูก
+-- ถูก
 encode(sha256('admin1234'::bytea), 'hex')
 
--- ❌ ผิด — error ทันที
+-- ผิด — error ทันที
 encode(sha256('admin1234'), 'hex')
 ```
 

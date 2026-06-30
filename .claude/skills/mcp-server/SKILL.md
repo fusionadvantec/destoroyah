@@ -2,7 +2,7 @@
 
 Trigger: แก้ไฟล์ใน `mcp-server-python/src/` หรืองาน tool execution / agent loop / guardrail
 
-## ⚠️ นี่คือจุดที่ debug มากที่สุดในโปรเจกต์ — อ่านให้ครบก่อนแก้
+## นี่คือจุดที่ debug มากที่สุดในโปรเจกต์ — อ่านให้ครบก่อนแก้
 
 ## Architecture — core เดียว ใช้ 2 ทาง
 

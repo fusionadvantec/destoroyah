@@ -33,7 +33,7 @@ router.post("/", async (req, res) => {
 });
 ```
 
-## ⚠️ Fetch timeout — ต้องระวังเสมอ
+## Fetch timeout — ต้องระวังเสมอ
 
 Tools อย่าง nmap/nikto/sqlmap ใช้เวลา **3-15 นาที** Node.js default fetch timeout สั้นเกินไป
 **ทุก fetch ที่เรียก mcp-python ต้อง wrap ด้วย `AbortController`:**

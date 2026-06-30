@@ -30,7 +30,7 @@ container.exec_run(
 
 `json_args_string` เป็น JSON string: `{"target": "...", "flags": "...", "scanId": "..."}`
 
-## ⚠️ Validation ต้องใช้ Python ไม่ใช่ shell regex
+## Validation ต้องใช้ Python ไม่ใช่ shell regex
 
 เคยเจอ bug `invalid target format` เพราะ `grep -E` บน Kali bash parse character class ผิด
 **แก้ทุกครั้งที่แตะ validation logic ใน run_tool.sh ให้ใช้ Python inline เสมอ**:

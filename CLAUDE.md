@@ -1,8 +1,8 @@
-# PentestAI — Project Context for Claude Code
+# DESTOROYAH — Project Context for Claude Code
 
 ## ภาพรวมโปรเจกต์
 
-PentestAI เป็น web app ที่ใช้ Local AI (Ollama) สั่งงาน pentest tools จริงใน Kali Linux container
+DESTOROYAH เป็น web app ที่ใช้ Local AI (Ollama) สั่งงาน pentest tools จริงใน Kali Linux container
 รองรับ 2 โหมดสแกน: **Classic** (user เลือก tools เอง) และ **Agentic** (AI เลือก tools เอง ผ่าน MCP)
 
 ```
@@ -62,9 +62,6 @@ docker compose up --build
 # รีเซ็ต DB หลังแก้ schema
 docker compose down -v && docker compose up --build
 
-# แก้ python ใน mcp-python แล้วทดสอบเร็วโดยไม่ build ใหม่
-docker cp mcp-server-python/src/kali_executor.py pentestai-mcp-python:/app/src/kali_executor.py
-docker compose restart mcp-python
 
 # ดู AI ส่ง command อะไรไป Kali บ้าง (realtime)
 docker exec -it pentestai-kali bash
@@ -85,7 +82,7 @@ curl -X POST http://localhost:8088/call_tool -H "Content-Type: application/json"
 ## โครงสร้างโปรเจกต์
 
 ```
-pentestai-ollama/
+DESTOROYAH/
 ├── CLAUDE.md                    ← ไฟล์นี้
 ├── README.md                    ← setup guide สำหรับคนทั่วไป
 ├── docker-compose.yml
