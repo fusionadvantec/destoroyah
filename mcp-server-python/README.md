@@ -37,9 +37,9 @@ MCP server จริง ใช้ `mcp` library ของ Anthropic — ทำ�
 register_scan(scan_id="abc123", targets=["scanme.nmap.org"])
 
 # 2. AI (ไม่ว่า Claude หรือ Ollama) เรียก tool
-nmap(scan_id="abc123", target="scanme.nmap.org")  # ✅ ผ่าน — อยู่ใน allowlist
+nmap(scan_id="abc123", target="scanme.nmap.org")  # ผ่าน — อยู่ใน allowlist
 
-nmap(scan_id="abc123", target="google.com")        # ❌ บล็อก — ไม่อยู่ใน allowlist
+nmap(scan_id="abc123", target="google.com")        # บล็อก — ไม่อยู่ใน allowlist
 ```
 
 AI **เลือก tool และลำดับได้เอง** (เช่น จะรัน nmap ก่อนแล้วค่อย nikto หรือจะข้าม sqlmap ไปเลย) แต่ **target ถูกล็อกตายตัว** ตั้งแต่ user สร้าง scan — ป้องกัน AI หลงไป scan เป้าหมายอื่นที่ไม่ได้รับอนุญาต

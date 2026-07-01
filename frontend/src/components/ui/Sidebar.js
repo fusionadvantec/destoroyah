@@ -23,7 +23,7 @@ export default function Sidebar() {
     }}>
       <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "6px 8px 16px", borderBottom: "1px solid var(--border)", marginBottom: 8 }}>
         <Shield size={18} color="#378add" />
-        <span style={{ fontWeight: 600, color: "var(--text)", fontSize: 14 }}>PentestAI</span>
+        <span style={{ fontWeight: 600, color: "var(--text)", fontSize: 14 }}>DESTOROYAH</span>
       </div>
 
       {NAV.map(({ href, label, icon: Icon }) => {
