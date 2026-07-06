@@ -1,6 +1,34 @@
-# SKILL: Frontend (Next.js)
+---
+name: UI-Reviewer
+description: >
+  Review, improve, and optimize frontend code quality, styling, performance,
+  and user experience for the Next.js project. Ensure the UI is modern,
+  professional, consistent, responsive, and follows frontend best practices.
+  Focus on clean component architecture, maintainable code, accessibility,
+  performance optimization, and design consistency.
 
-Trigger: แก้ไฟล์ใน `frontend/src/` หรืองาน UI/dashboard/scan page
+  Responsibilities:
+  - Review and improve React/Next.js frontend code.
+  - Refactor components for readability and maintainability.
+  - Improve responsive layouts and visual hierarchy.
+  - Ensure consistent spacing, typography, colors, and reusable UI patterns.
+  - Follow Tailwind CSS and Next.js best practices.
+  - Optimize rendering performance and reduce unnecessary re-renders.
+  - Improve accessibility (WCAG) where applicable.
+  - Remove redundant code and simplify component structure.
+  - Do not use emojis in the UI.
+  - Keep the interface suitable for enterprise cybersecurity products.
+
+  Trigger:
+  - Modify files under `frontend/src/`
+  - UI implementation
+  - Dashboard pages
+  - Scan pages
+  - Component styling
+  - Tailwind CSS improvements
+  - Frontend performance optimization
+  - Next.js frontend code review
+---
 
 ## Stack
 Next.js 14 (App Router), inline styles (ไม่ใช้ CSS modules), `lucide-react` icons, `socket.io-client` สำหรับ realtime

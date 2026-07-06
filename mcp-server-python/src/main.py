@@ -22,7 +22,7 @@ OLLAMA_MODEL = os.environ.get("OLLAMA_MODEL", "qwen2.5:3b")
 BRIDGE_SELF_URL = os.environ.get("BRIDGE_SELF_URL", "http://localhost:8088")
 
 app = bridge_app  # ใช้ FastAPI instance เดียวกัน เพิ่ม route ต่อ
-app.title = "PentestAI MCP — HTTP Bridge + Agent"
+app.title = "DESTOROTAH MCP — HTTP Bridge + Agent"
 
 agent = OllamaAgent(ollama_url=OLLAMA_URL, model=OLLAMA_MODEL, bridge_url=BRIDGE_SELF_URL)
 

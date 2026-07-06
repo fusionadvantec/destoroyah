@@ -1,6 +1,6 @@
 # DESTOROYAH — Project Context for Claude Code
 
-## ภาพรวมโปรเจกต์
+## OVERVIEW
 
 DESTOROYAH เป็น web app ที่ใช้ Local AI (Ollama) สั่งงาน pentest tools จริงใน Kali Linux container
 รองรับ 2 โหมดสแกน: **Classic** (user เลือก tools เอง) และ **Agentic** (AI เลือก tools เอง ผ่าน MCP)
@@ -103,3 +103,7 @@ DESTOROYAH/
     ├── ollama/SKILL.md
     └── postgres/SKILL.md
 ```
+---
+## Avoid
+
+- Avoid using emojis.
