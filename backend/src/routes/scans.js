@@ -25,11 +25,17 @@ router.get("/", async (req, res) => {
 router.post("/", async (req, res) => {
   const { projectName, targets, scanType, tools, intensity, inScope, outScope } = req.body;
   const scanId = randomUUID();
-  await db.query(
-    `INSERT INTO scans (id, project_name, targets, scan_type, tools, intensity, in_scope, out_scope, status)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'queued')`,
-    [scanId, projectName, targets, scanType, tools, intensity, inScope, outScope]
-  );
+  try {
+    await db.query(
+      `INSERT INTO scans (id, project_name, targets, scan_type, tools, intensity, in_scope, out_scope, status)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'queued')`,
+      [scanId, projectName, targets, scanType, tools, intensity, inScope, outScope]
+    );
+    console.log(`[db] scans INSERT id=${scanId} project="${projectName}" tools=[${tools}] targets=[${targets}]`);
+  } catch (err) {
+    console.error(`[db] scans INSERT failed:`, err.message);
+    return res.status(500).json({ error: err.message });
+  }
   res.json({ scanId, status: "queued" });
   runScanPipeline(scanId, { targets, tools, intensity }).catch(console.error);
 });
@@ -64,6 +70,7 @@ async function runScanPipeline(scanId, { targets, tools, intensity }) {
 
   try {
     await db.query("UPDATE scans SET status='running', started_at=NOW() WHERE id=$1", [scanId]);
+    console.log(`[db] scans UPDATE id=${scanId} status=running`);
     await publish("status", { status: "running" });
 
     // register scan targets กับ mcp-python guardrail ก่อนเริ่ม
@@ -100,6 +107,7 @@ async function runScanPipeline(scanId, { targets, tools, intensity }) {
              VALUES ($1,$2,$3,$4,$5)`,
             [randomUUID(), scanId, tool, target, rawText]
           );
+          console.log(`[db] scan_outputs INSERT scan=${scanId} tool=${tool} target=${target} bytes=${rawText.length}`);
 
           await publish("tool_done", { tool, target, output: rawText.slice(0, 1000) });
 
@@ -110,17 +118,20 @@ async function runScanPipeline(scanId, { targets, tools, intensity }) {
              VALUES ($1,$2,$3,$4,$5)`,
             [randomUUID(), scanId, tool, target, `ERROR: ${toolErr.message}`]
           );
+          console.log(`[db] scan_outputs INSERT scan=${scanId} tool=${tool} target=${target} (error output)`);
           await publish("tool_done", { tool, target, output: `ERROR: ${toolErr.message}` });
         }
       }
     }
 
     await db.query("UPDATE scans SET status='done', completed_at=NOW() WHERE id=$1", [scanId]);
+    console.log(`[db] scans UPDATE id=${scanId} status=done`);
     await publish("status", { status: "done" });
 
   } catch (err) {
     console.error("[pipeline] error:", err);
     await db.query("UPDATE scans SET status='error' WHERE id=$1", [scanId]);
+    console.log(`[db] scans UPDATE id=${scanId} status=error`);
     await publish("status", { status: "error", message: err.message });
   }
 }

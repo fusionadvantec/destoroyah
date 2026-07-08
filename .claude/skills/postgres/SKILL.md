@@ -1,58 +1,209 @@
 # SKILL: PostgreSQL
 
-Trigger: แก้ `postgres/init.sql` หรืองาน schema/migration
+**Trigger:** Modifying `postgres/init.sql`, changing the database schema, or working on migrations.
 
-## Schema ปัจจุบัน (ไม่มี severity แล้ว)
+---
 
-```sql
-users          (id, email, password_hash, name, token)
-scans          (id, project_name, targets[], scan_type, tools[], intensity,
-                 in_scope, out_scope, status, agent_summary, started_at, completed_at)
-scan_outputs   (id, scan_id, tool, target, raw_output, created_at)   ← เก็บ raw output ตรงๆ
-reports        (id, scan_id UNIQUE, content JSONB, generated_at)
+# Current Schema
+
+The project intentionally stores only raw scan results.
+
+Severity-related functionality has been completely removed.
+
+```sql id="7tkqzv"
+users
+(
+    id,
+    email,
+    password_hash,
+    name,
+    token
+)
+
+scans
+(
+    id,
+    project_name,
+    targets[],
+    scan_type,
+    tools[],
+    intensity,
+    in_scope,
+    out_scope,
+    status,
+    agent_summary,
+    started_at,
+    completed_at
+)
+
+scan_outputs
+(
+    id,
+    scan_id,
+    tool,
+    target,
+    raw_output,
+    created_at
+)
+
+reports
+(
+    id,
+    scan_id UNIQUE,
+    content JSONB,
+    generated_at
+)
 ```
 
-**ไม่มี `findings` table แล้ว** — ถ้าเห็น migration หรือ query เก่าอ้างถึง `findings`, `severity`, `cvss` ให้รู้ว่าเป็นโค้ดเก่าก่อนตัด severity logic ออก ต้องลบทิ้ง
+---
 
-## กฎเหล็ก — ต้อง `down -v` ทุกครั้งที่แก้ schema
+# Removed Tables
 
-Postgres volume (`postgres_data`) เก็บ schema และ password เดิมไว้ข้าม restart
-ถ้าแก้ `init.sql` หรือเปลี่ยน `DB_PASSWORD` ใน `.env` แล้ว **แค่ restart container ไม่พอ**
+The project no longer contains:
 
-```bash
-# ต้องทำแบบนี้เสมอเมื่อแก้ schema/password
+- `findings`
+
+The following concepts have also been removed:
+
+- severity
+- CVSS
+- risk ratings
+
+If legacy SQL, migrations, or queries reference any of these, remove them instead of restoring the old schema.
+
+---
+
+# Schema Changes (Critical)
+
+PostgreSQL stores both schema and credentials inside the persistent Docker volume.
+
+Whenever either of the following changes:
+
+- `postgres/init.sql`
+- `DB_PASSWORD`
+
+a container restart is **not sufficient**.
+
+Always recreate the PostgreSQL volume.
+
+```bash id="eh7vot"
 docker compose down -v
+
 docker compose up --build
 ```
 
-ถ้าลืม `-v` จะเจอ error แบบนี้:
-- `password authentication failed for user "pentestai"` (password ไม่ตรง)
-- `relation "scan_outputs" does not exist` (schema เก่ายังอยู่)
+---
 
-## sha256 syntax สำหรับ default admin user
+## Common Symptoms
 
-PostgreSQL 16 ต้อง cast เป็น `bytea` ก่อนใช้ `sha256()`:
-```sql
--- ถูก
-encode(sha256('admin1234'::bytea), 'hex')
+If the volume is not recreated after a schema or password change, common errors include:
 
--- ผิด — error ทันที
-encode(sha256('admin1234'), 'hex')
+```text id="9u0fbe"
+password authentication failed for user "pentestai"
 ```
 
-Default admin: `admin@pentestai.local` / `admin1234`
+or
 
-## Connection string pattern
-
+```text id="bywk6o"
+relation "scan_outputs" does not exist
 ```
+
+These usually indicate that the old PostgreSQL volume is still being used.
+
+---
+
+# Default Administrator
+
+Default credentials:
+
+| Field | Value |
+|------|-------|
+| Email | `admin@pentestai.local` |
+| Password | `admin1234` |
+
+---
+
+# SHA-256 Password Hash
+
+PostgreSQL 16 requires the input to be explicitly cast to `bytea`.
+
+Correct:
+
+```sql id="sm7vnp"
+encode(
+    sha256('admin1234'::bytea),
+    'hex'
+)
+```
+
+Incorrect:
+
+```sql id="xz1ue4"
+encode(
+    sha256('admin1234'),
+    'hex'
+)
+```
+
+The second form generates an error.
+
+---
+
+# Connection String
+
+The standard connection string is:
+
+```text id="wvwg3b"
 postgresql://pentestai:${DB_PASSWORD}@postgres:5432/pentestai
 ```
-ใช้ `${DB_PASSWORD:-pentestai_secret}` เป็น fallback ใน docker-compose.yml — ถ้าไม่มี `.env` จะยังรันได้ด้วยค่า default
 
-## Index ที่มีอยู่
+In `docker-compose.yml`, use a fallback value:
 
-```sql
-idx_scan_outputs_scan  ON scan_outputs(scan_id)
-idx_scans_status       ON scans(status)
+```text id="e15wod"
+${DB_PASSWORD:-pentestai_secret}
 ```
-ถ้า query ช้าตอน scan เยอะ พิจารณาเพิ่ม index บน `scan_outputs(tool)` หรือ `scans(created_at)`
+
+This allows the project to start successfully even when a `.env` file has not yet been created.
+
+---
+
+# Existing Indexes
+
+Current indexes:
+
+```sql id="f4pcji"
+CREATE INDEX idx_scan_outputs_scan
+ON scan_outputs(scan_id);
+
+CREATE INDEX idx_scans_status
+ON scans(status);
+```
+
+---
+
+# Performance Recommendations
+
+If performance begins to degrade with large numbers of scans, consider adding indexes such as:
+
+```sql id="hzjoxv"
+CREATE INDEX idx_scan_outputs_tool
+ON scan_outputs(tool);
+
+CREATE INDEX idx_scans_created_at
+ON scans(created_at);
+```
+
+Only introduce additional indexes after verifying that they improve the workload.
+
+Avoid adding unnecessary indexes, as they increase storage usage and write overhead.
+
+---
+
+# Do Not
+
+- Do not recreate the `findings` table.
+- Do not add severity, CVSS, or risk-rating columns.
+- Do not modify the schema without recreating the PostgreSQL volume.
+- Do not change `DB_PASSWORD` without running `docker compose down -v`.
+- Do not remove the existing indexes without verifying the impact on query performance.
+```

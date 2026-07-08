@@ -133,7 +133,6 @@ services:
       OLLAMA_URL: http://ollama:11434
       OLLAMA_MODEL: qwen2.5:3b
       MCP_PYTHON_URL: http://mcp-python:8088
-      JWT_SECRET: ${JWT_SECRET:-supersecretjwt}
       PORT: 4000
     ports:
       - "127.0.0.1:4000:4000"

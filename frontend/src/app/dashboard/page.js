@@ -1,4 +1,3 @@
-"use client";
 import { useEffect, useState } from "react";
 import { api } from "../../lib/api";
 import Link from "next/link";
@@ -97,7 +96,7 @@ export default function DashboardPage() {
         </table>
         {scans.length === 0 && !loading && (
           <div style={{ textAlign: "center", padding: "3rem", color: "var(--text2)" }}>
-            ยังไม่มี scan — <Link href="/new-scan" style={{ color: "var(--brand)" }}>เริ่มสแกนแรก</Link>
+             UNSCANED — <Link href="/new-scan" style={{ color: "var(--brand)" }}>START SCAN</Link>
           </div>
         )}
       </div>

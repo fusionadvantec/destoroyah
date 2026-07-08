@@ -8,7 +8,6 @@ import pg from "pg";
 // ── import routes ทั้งหมดที่ top-level ───────────────────
 import scanRoutes    from "./routes/scans.js";
 import reportRoutes  from "./routes/reports.js";
-import authRoutes    from "./routes/auth.js";
 import monitorRoutes  from "./routes/monitor.js";
 import agenticRoutes  from "./routes/agentic.js";
 
@@ -25,17 +24,16 @@ export const db = new pg.Pool({ connectionString: process.env.DATABASE_URL });
 export const redis = createClient({ url: process.env.REDIS_URL });
 await redis.connect();
 
-console.log("✅ Backend started");
+console.log("Backend started");
 console.log(`   MCP    : ${process.env.MCP_PYTHON_URL || "http://mcp-python:8088"}`);
 console.log(`   DB     : ${process.env.DATABASE_URL?.replace(/:([^:@]+)@/, ":***@")}`);
 
 // ── Routes ────────────────────────────────────────────────
-app.use("/api/auth",     authRoutes);
 app.use("/api/scans",    scanRoutes);
 app.use("/api/reports",  reportRoutes);
 app.use("/api/monitor",  monitorRoutes);
 app.use("/api/agentic", agenticRoutes);
-app.get("/health", (_, res) => res.json({ ok: true, model: OLLAMA_MODEL }));
+app.get("/health", (_, res) => res.json({ ok: true, model: process.env.OLLAMA_MODEL || "qwen2.5:3b" }));
 
 // ── Realtime: Redis pub/sub → Socket.IO ──────────────────
 const subscriber = redis.duplicate();
@@ -58,5 +56,5 @@ io.on("connection", (socket) => {
 
 // ── Start ─────────────────────────────────────────────────
 httpServer.listen(process.env.PORT || 4000, () => {
-  console.log(`🚀 Backend on :${process.env.PORT || 4000}`);
+  console.log(`Backend on :${process.env.PORT || 4000}`);
 });

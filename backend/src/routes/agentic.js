@@ -19,11 +19,17 @@ router.post("/scan", async (req, res) => {
   if (!targets?.length) return res.status(400).json({ error: "targets required" });
 
   const scanId = randomUUID();
-  await db.query(
-    `INSERT INTO scans (id, project_name, targets, scan_type, tools, intensity, status)
-     VALUES ($1,$2,$3,'agentic',$4,'normal','queued')`,
-    [scanId, projectName || "Agentic Scan", targets, ["agentic"]]
-  );
+  try {
+    await db.query(
+      `INSERT INTO scans (id, project_name, targets, scan_type, tools, intensity, status)
+       VALUES ($1,$2,$3,'agentic',$4,'normal','queued')`,
+      [scanId, projectName || "Agentic Scan", targets, ["agentic"]]
+    );
+    console.log(`[db] scans INSERT id=${scanId} mode=agentic targets=[${targets}]`);
+  } catch (err) {
+    console.error(`[db] scans INSERT (agentic) failed:`, err.message);
+    return res.status(500).json({ error: err.message });
+  }
 
   res.json({ scanId, status: "queued", mode: "agentic" });
   runAgenticPipeline(scanId, targets, objective).catch(console.error);
@@ -49,6 +55,7 @@ async function runAgenticPipeline(scanId, targets, objective) {
 
   try {
     await db.query("UPDATE scans SET status='running', started_at=NOW() WHERE id=$1", [scanId]);
+    console.log(`[db] scans UPDATE id=${scanId} status=running (agentic)`);
     await publish("status", { status: "running", mode: "agentic" });
 
     // start agent — timeout 30 วินาทีพอสำหรับ start
@@ -100,6 +107,7 @@ async function runAgenticPipeline(scanId, targets, objective) {
              VALUES ($1,$2,$3,$4,$5)`,
             [randomUUID(), scanId, tc.tool, tc.args?.target || "", rawText]
           );
+          console.log(`[db] scan_outputs INSERT scan=${scanId} tool=${tc.tool} target=${tc.args?.target || ""} bytes=${rawText.length} (agentic)`);
           await publish("tool_done", {
             tool: tc.tool,
             target: tc.args?.target || "",
@@ -121,11 +129,13 @@ async function runAgenticPipeline(scanId, targets, objective) {
       `UPDATE scans SET status='done', completed_at=NOW(), agent_summary=$2 WHERE id=$1`,
       [scanId, result.final_message || ""]
     );
+    console.log(`[db] scans UPDATE id=${scanId} status=done (agentic, ${result.tool_calls?.length || 0} tool calls)`);
     await publish("status", { status: "done", agentSummary: result.final_message });
 
   } catch (err) {
     console.error("[agentic] error:", err.message);
     await db.query("UPDATE scans SET status='error' WHERE id=$1", [scanId]);
+    console.log(`[db] scans UPDATE id=${scanId} status=error (agentic)`);
     await publish("status", { status: "error", message: err.message });
   }
 }

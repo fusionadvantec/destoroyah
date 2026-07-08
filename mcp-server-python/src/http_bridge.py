@@ -7,9 +7,15 @@ HTTP Bridge — expose tool เดียวกันกับ mcp_server.py แ�
 นี่ไม่ใช่ MCP protocol จริง — เป็นแค่ HTTP เข้าถึง tool registry เดียวกัน
 เพื่อให้ Ollama agent loop (ollama_agent.py) เรียกได้
 ในอนาคตถ้าอยากเปลี่ยนเป็น Claude ก็แค่เปลี่ยนมาใช้ mcp_server.py ผ่าน stdio แทน
+
+หมายเหตุ: การบันทึกผลลัพธ์ลง PostgreSQL เป็นหน้าที่ของ backend (Node.js) ไม่ใช่ที่นี่
+          MCP server เก็บแค่ command history แบบ in-memory ไว้ให้หน้า Monitor ดึงไปแสดง
 """
-import json
+import time
+import uuid
 import logging
+from collections import deque
+
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 
@@ -22,6 +28,22 @@ logger = logging.getLogger("http-bridge")
 
 app = FastAPI(title="PentestAI MCP HTTP Bridge")
 executor = KaliExecutor()
+
+# ─── Command Monitor ─────────────────────────────────────────
+# เก็บทุก command ที่ถูกสั่งไปยัง Kali (ทั้ง classic pipeline และ agentic)
+# แบบ in-memory ให้หน้า Monitor ดึงไปแสดง — ไม่ persist ข้าม restart
+# ครอบคลุมทั้ง 2 โหมดเพราะ tool ทุกตัววิ่งผ่าน /call_tool ที่เดียว
+_MONITOR_MAX = 200
+_monitor_log: deque = deque(maxlen=_MONITOR_MAX)
+
+
+def _now_ms() -> int:
+    return int(time.time() * 1000)
+
+
+def _record_command(entry: dict) -> None:
+    """เพิ่ม 1 entry ลง monitor log (newest จะถูกดึงก่อนตอน GET)"""
+    _monitor_log.append(entry)
 
 
 class RegisterScanRequest(BaseModel):
@@ -68,16 +90,73 @@ async def call_tool(req: CallToolRequest):
     is_allowed, reason = guardrail.validate_target(req.scan_id, req.target)
     if not is_allowed:
         logger.warning(f"BLOCKED: tool={req.tool} target={req.target} reason={reason}")
+        _record_command({
+            "id": str(uuid.uuid4()),
+            "ts": _now_ms(),
+            "scanId": req.scan_id,
+            "tool": req.tool,
+            "target": req.target,
+            "flags": req.flags,
+            "status": "error",
+            "durationMs": 0,
+            "outputLines": 0,
+            "outputPreview": "",
+            "error": reason,
+        })
         raise HTTPException(403, detail={"error": "TARGET_NOT_ALLOWED", "reason": reason})
 
+    started = _now_ms()
     try:
         result = executor.run_tool(
             tool=req.tool, target=req.target, flags=req.flags, scan_id=req.scan_id
         )
         result["raw_output"] = result["raw_output"][:3000]
+
+        raw = result.get("raw_output", "") or ""
+        _record_command({
+            "id": str(uuid.uuid4()),
+            "ts": _now_ms(),
+            "scanId": req.scan_id,
+            "tool": req.tool,
+            "target": req.target,
+            "flags": result.get("flags", req.flags),
+            "status": "success",
+            "durationMs": _now_ms() - started,
+            "outputLines": raw.count("\n") + 1 if raw else 0,
+            "outputPreview": raw[:500],
+            "error": None,
+        })
         return result
     except KaliExecutionError as e:
+        _record_command({
+            "id": str(uuid.uuid4()),
+            "ts": _now_ms(),
+            "scanId": req.scan_id,
+            "tool": req.tool,
+            "target": req.target,
+            "flags": req.flags,
+            "status": "error",
+            "durationMs": _now_ms() - started,
+            "outputLines": 0,
+            "outputPreview": "",
+            "error": str(e),
+        })
         raise HTTPException(500, detail=str(e))
+
+
+@app.get("/monitor")
+async def get_monitor(limit: int = 100):
+    """คืน command history แบบ newest-first ให้หน้า Monitor ดึงไปแสดง"""
+    limit = max(1, min(limit, _MONITOR_MAX))
+    commands = list(_monitor_log)[-limit:][::-1]
+    return {"commands": commands}
+
+
+@app.delete("/monitor")
+async def clear_monitor():
+    """ล้าง command history"""
+    _monitor_log.clear()
+    return {"cleared": True}
 
 
 @app.get("/health")

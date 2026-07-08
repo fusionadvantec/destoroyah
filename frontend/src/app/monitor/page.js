@@ -16,24 +16,26 @@ function MonitorContent() {
 
   useEffect(() => { pausedRef.current = paused; }, [paused]);
 
-  // load history
+  // load history + poll ทุก 2 วินาที (MCP bridge เก็บ log แบบ in-memory ไม่ได้ push ผ่าน socket)
+  // การ poll ทำให้เห็น command ที่วิ่งระหว่าง scan แบบ near-realtime
   useEffect(() => {
-    fetch(`${API}/api/monitor`)
-      .then(r => r.json())
-      .then(d => setCommands(d.commands || []))
-      .catch(() => {});
+    const load = () => {
+      if (pausedRef.current) return;
+      fetch(`${API}/api/monitor?limit=200`)
+        .then(r => r.json())
+        .then(d => setCommands(d.commands || []))
+        .catch(() => {});
+    };
+    load();
+    const t = setInterval(load, 2000);
+    return () => clearInterval(t);
   }, []);
 
-  // realtime via socket
+  // socket ใช้แค่บอกสถานะการเชื่อมต่อ (Live indicator)
   useEffect(() => {
     const socket = io(API);
     socket.on("connect",    () => setConnected(true));
     socket.on("disconnect", () => setConnected(false));
-    socket.on("monitor",    (entry) => {
-      if (!pausedRef.current) {
-        setCommands(prev => [entry, ...prev].slice(0, 200));
-      }
-    });
     return () => socket.disconnect();
   }, []);
 
@@ -67,10 +69,10 @@ function MonitorContent() {
             border: `1px solid ${paused ? "#6b4910" : "var(--border)"}`,
             color: paused ? "#ef9f27" : "var(--text2)", cursor: "pointer",
           }}>
-            {paused ? "▶ Resume" : "⏸ Pause"}
+            {paused ? "Resume" : "Pause"}
           </button>
           <button onClick={clear} style={{ fontSize: 12, padding: "5px 12px", borderRadius: 6, background: "var(--bg3)", border: "1px solid var(--border)", color: "var(--text2)", cursor: "pointer" }}>
-            🗑 Clear
+            Clear
           </button>
         </div>
       </div>

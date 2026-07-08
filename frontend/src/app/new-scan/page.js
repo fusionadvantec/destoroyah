@@ -5,11 +5,21 @@ import { api } from "../../lib/api";
 import { ChevronRight, ChevronLeft, Target, Cpu, FileCheck, Play, X } from "lucide-react";
 
 const TOOLS_LIST = ["nmap","nikto","gobuster","sqlmap","whatweb","dnsrecon"];
+
+// คำแนะนำการใช้งานแต่ละ tool — บอกว่าใส่ input แบบไหน และควรใช้ตอนไหน
+const TOOL_INFO = {
+  nmap:     { desc: "สแกนพอร์ตและตรวจ service/version",              input: "IP หรือ hostname เช่น 192.168.1.10, scanme.nmap.org", when: "ใช้เริ่มต้นทุกงาน — ดูว่ามีพอร์ต/บริการอะไรเปิดบ้าง" },
+  whatweb:  { desc: "ตรวจ fingerprint เทคโนโลยีเว็บ (CMS, framework, server)", input: "URL หรือ domain เช่น http://example.com, example.com", when: "ใช้ระบุว่าเว็บใช้เทคโนโลยีอะไร ก่อนเจาะลึก" },
+  nikto:    { desc: "สแกนช่องโหว่และ misconfig ของ web server",       input: "URL เว็บ เช่น http://example.com",                     when: "ใช้เมื่อ target มีเว็บเปิด (พอร์ต 80/443)" },
+  gobuster: { desc: "เดา path/directory ที่ซ่อนอยู่บนเว็บ",            input: "URL เว็บ เช่น http://example.com",                     when: "ใช้หาโฟลเดอร์/ไฟล์ที่ไม่ได้ลิงก์ไว้หน้าเว็บ" },
+  sqlmap:   { desc: "ทดสอบช่องโหว่ SQL Injection",                    input: "URL ที่มี query string เช่น http://example.com/item?id=1", when: "ใช้เมื่อสงสัยว่ามีจุดรับ input ที่ต่อกับฐานข้อมูล" },
+  dnsrecon: { desc: "เก็บข้อมูล DNS (subdomain, record ต่างๆ)",        input: "domain เช่น example.com",                             when: "ใช้ช่วง recon เพื่อหาชื่อโดเมน/subdomain" },
+};
 const SCAN_TYPES = [
   { id: "quick",  label: "Quick Scan",   desc: "Port scan + fingerprint · ~10 min", tools: ["nmap","whatweb"] },
   { id: "full",   label: "Full Pentest", desc: "ทุก tools + AI analysis · ~60 min", tools: TOOLS_LIST },
   { id: "webapp", label: "Web App Scan", desc: "SQLi, XSS, misconfig · ~30 min",    tools: ["nikto","gobuster","sqlmap","whatweb"] },
-  { id: "agentic", label: "🤖 Agentic (AI เลือกเอง)", desc: "AI ตัดสินใจเรียก tool เอง · ~15-30 min", tools: [] },
+  { id: "agentic", label: "Agentic (AI เลือกเอง)", desc: "AI ตัดสินใจเรียก tool เอง · ~15-30 min", tools: [] },
 ];
 const EST = { quick: "~10 min", full: "~60 min", webapp: "~30 min", agentic: "~15-30 min" };
 
@@ -124,6 +134,10 @@ function NewScanContent() {
                 placeholder={form.targets.length === 0 ? "192.168.1.1 หรือ https://example.com" : ""}
                 style={{ border: "none", background: "transparent", padding: 0, minWidth: 180, flex: 1, outline: "none", color: "var(--text)" }} />
             </div>
+            <div style={{ fontSize: 11, color: "var(--text2)", lineHeight: 1.6, marginTop: 8 }}>
+              รองรับได้ทั้ง IP (192.168.1.10), hostname (example.com) และ URL (http://example.com/path?id=1).
+              เครื่องมือกลุ่มเว็บ (nikto, gobuster, sqlmap, whatweb) ควรใส่เป็น URL ส่วน nmap และ dnsrecon ใช้ IP หรือ domain
+            </div>
           </div>
           <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 20 }}>
             <button className="btn btn-primary" onClick={() => setStep(2)} disabled={!form.projectName || form.targets.length === 0}>
@@ -153,7 +167,7 @@ function NewScanContent() {
           </div>
           {form.scanType === "agentic" ? (
             <div style={{ background: "var(--brand-dim)", border: "1px solid var(--brand)", borderRadius: 8, padding: "12px 14px" }}>
-              <div style={{ fontSize: 13, fontWeight: 500, color: "#7db8f0", marginBottom: 6 }}>🤖 Agentic Mode</div>
+              <div style={{ fontSize: 13, fontWeight: 500, color: "#7db8f0", marginBottom: 6 }}>Agentic Mode</div>
               <p style={{ fontSize: 12, color: "#8b949e", lineHeight: 1.6 }}>
                 AI จะตัดสินใจเองว่าจะเรียก tool ไหนและลำดับไหน (nmap, nikto, gobuster, sqlmap, whatweb, dnsrecon)
                 โดย <b style={{ color: "#7db8f0" }}>target ถูกล็อกตายตัว</b> — AI ไม่สามารถ scan เป้าหมายอื่นนอกจากที่คุณกำหนดได้
@@ -165,18 +179,27 @@ function NewScanContent() {
               <div style={{ display: "grid", gridTemplateColumns: "repeat(2,1fr)", gap: 6, marginBottom: 16 }}>
                 {TOOLS_LIST.map(tool => {
                   const on = form.tools.includes(tool);
+                  const info = TOOL_INFO[tool];
                   return (
                     <div key={tool} onClick={() => toggleTool(tool)} style={{
-                      display: "flex", alignItems: "center", gap: 8, padding: "8px 10px",
+                      display: "flex", alignItems: "flex-start", gap: 8, padding: "10px 12px",
                       border: `1px solid ${on ? "var(--brand)" : "var(--border)"}`,
                       borderRadius: 6, cursor: "pointer",
                       background: on ? "var(--brand-dim)" : "var(--bg3)",
-                      fontSize: 13, color: on ? "#7db8f0" : "var(--text2)",
                     }}>
-                      <div style={{ width: 16, height: 16, borderRadius: 3, background: on ? "var(--brand)" : "transparent", border: `1px solid ${on ? "var(--brand)" : "var(--border)"}`, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 10, color: "white" }}>
+                      <div style={{ width: 16, height: 16, marginTop: 1, borderRadius: 3, background: on ? "var(--brand)" : "transparent", border: `1px solid ${on ? "var(--brand)" : "var(--border)"}`, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 10, color: "white", flexShrink: 0 }}>
                         {on && "✓"}
                       </div>
-                      {tool}
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontSize: 13, fontWeight: 500, fontFamily: "monospace", color: on ? "#7db8f0" : "var(--text)" }}>{tool}</div>
+                        <div style={{ fontSize: 11, color: "var(--text2)", lineHeight: 1.5, marginTop: 3 }}>{info.desc}</div>
+                        <div style={{ fontSize: 10.5, color: "var(--text2)", lineHeight: 1.5, marginTop: 4 }}>
+                          <span style={{ color: "#7db8f0" }}>Input:</span> {info.input}
+                        </div>
+                        <div style={{ fontSize: 10.5, color: "var(--text2)", lineHeight: 1.5, marginTop: 2 }}>
+                          <span style={{ color: "#639922" }}>ใช้เมื่อ:</span> {info.when}
+                        </div>
+                      </div>
                     </div>
                   );
                 })}
@@ -211,7 +234,7 @@ function NewScanContent() {
             <FileCheck size={13} /> Authorization
           </div>
           <div style={{ background: "#3d2a0a", border: "1px solid #6b4910", borderRadius: 8, padding: "12px 14px", display: "flex", gap: 10, marginBottom: 16 }}>
-            <span style={{ color: "#ef9f27" }}>⚠</span>
+            <span style={{ color: "#ef9f27", fontWeight: 700 }}>!</span>
             <p style={{ fontSize: 13, color: "#fbbf72", lineHeight: 1.6 }}>ต้องมีเอกสารยืนยันสิทธิ์ก่อน scan ทุกครั้ง การ scan โดยไม่ได้รับอนุญาตเป็นความผิดทางกฎหมาย</p>
           </div>
           <div style={{ marginBottom: 14 }}>

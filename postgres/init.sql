@@ -1,13 +1,6 @@
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
 
-CREATE TABLE IF NOT EXISTS users (
-  id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-  email TEXT UNIQUE NOT NULL,
-  password_hash TEXT NOT NULL,
-  name TEXT,
-  token TEXT,
-  created_at TIMESTAMPTZ DEFAULT NOW()
-);
+-- ไม่มีตาราง users แล้ว — แอปรันแบบ local เครื่องเดียวผ่าน Docker Desktop จึงไม่มีระบบ auth
 
 CREATE TABLE IF NOT EXISTS scans (
   id UUID PRIMARY KEY,
@@ -41,14 +34,6 @@ CREATE TABLE IF NOT EXISTS reports (
   content JSONB,
   generated_at TIMESTAMPTZ DEFAULT NOW()
 );
-
--- default admin (password: admin1234)
-INSERT INTO users (email, password_hash, name)
-VALUES (
-  'admin@pentestai.local',
-  encode(sha256('admin1234'::bytea), 'hex'),
-  'Admin'
-) ON CONFLICT DO NOTHING;
 
 CREATE INDEX IF NOT EXISTS idx_scan_outputs_scan ON scan_outputs(scan_id);
 CREATE INDEX IF NOT EXISTS idx_scans_status      ON scans(status);

@@ -38,6 +38,7 @@ router.post("/generate", async (req, res) => {
        RETURNING *`,
       [scanId, JSON.stringify(reportData)]
     );
+    console.log(`[db] reports UPSERT scan=${scanId} id=${report.id} sections=${reportData.sections.length}`);
 
     res.json({ report: reportData, reportId: report.id });
 

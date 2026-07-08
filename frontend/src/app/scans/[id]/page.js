@@ -22,9 +22,15 @@ function ScanDetailContent() {
     return () => clearInterval(t);
   }, [id]);
 
+  // โหลด outputs ที่บันทึกลง DB แล้ว — poll ระหว่าง scan กำลังรันด้วย
+  // เพื่อให้เห็นความคืบหน้าตลอด ไม่ใช่รอจนจบ (และ refresh หน้ากลางคันก็ยังเห็นผล)
   useEffect(() => {
-    if (scan?.status === "done") {
-      api.getScanOutputs(id).then(setOutputs).catch(console.error);
+    if (!scan) return;
+    const load = () => api.getScanOutputs(id).then(setOutputs).catch(console.error);
+    load();
+    if (scan.status === "running" || scan.status === "analyzing") {
+      const t = setInterval(load, 3000);
+      return () => clearInterval(t);
     }
   }, [scan?.status, id]);
 
@@ -100,7 +106,7 @@ function ScanDetailContent() {
           })}
           {scan.scan_type === "agentic" && (
             <div style={{ fontSize: 12, color: "var(--text2)", lineHeight: 1.6, paddingTop: 8 }}>
-              🤖 AI เลือก tool เอง — ดู log ด้านขวา
+              AI เลือก tool เอง — ดู log ด้านขวา
             </div>
           )}
         </div>
@@ -131,17 +137,17 @@ function ScanDetailContent() {
           {isDone && scan.agent_summary && (
             <div className="card" style={{ background: "var(--brand-dim)", borderColor: "var(--brand)" }}>
               <div style={{ fontSize: 11, fontWeight: 500, color: "#7db8f0", textTransform: "uppercase", letterSpacing: "0.04em", marginBottom: 8 }}>
-                🤖 Agent Summary
+                Agent Summary
               </div>
               <p style={{ fontSize: 13, lineHeight: 1.7, color: "#a8c8e8" }}>{scan.agent_summary}</p>
             </div>
           )}
 
-          {/* Raw outputs — โชว์ผลจริงจาก Kali ตรงๆ */}
-          {isDone && outputs.length > 0 && (
+          {/* Raw outputs — โชว์ผลจริงจาก Kali ตรงๆ (เห็นระหว่างรันด้วย ไม่ต้องรอจบ) */}
+          {outputs.length > 0 && (
             <div className="card" style={{ padding: 0, overflow: "hidden" }}>
               <div style={{ padding: "10px 16px", borderBottom: "1px solid var(--border)", fontSize: 13, fontWeight: 500, background: "var(--bg3)" }}>
-                Raw Output ({outputs.length})
+                Raw Output ({outputs.length}){isRunning ? " · กำลังสแกน..." : ""}
               </div>
               {outputs.map(o => {
                 const isOpen = expandedTool === o.id;

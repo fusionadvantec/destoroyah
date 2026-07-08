@@ -1,79 +1,240 @@
 # SKILL: Ollama Integration
 
-Trigger: เปลี่ยน model, แก้ system prompt, ปัญหา function calling, หรืออยาก swap เป็น Claude API
+**Trigger:** Changing the AI model, modifying the system prompt, troubleshooting function calling, or migrating from Ollama to another AI provider (for example, the Anthropic Claude API).
 
-## Setup ปัจจุบัน — Ollama รันบน Windows host ไม่ใช่ container
+---
 
-**เหตุผลสำคัญ:** Docker Desktop บน Windows (โดยเฉพาะ corporate network) มี TLS certificate inspection
-ทำให้ `ollama pull` จาก container fail ด้วย `x509: certificate signed by unknown authority`
+# Current Deployment
 
-**วิธีแก้ที่ใช้:** ติดตั้ง Ollama บน Windows ตรงๆ, pull model ที่นั่น (ไม่มีปัญหา cert เพราะ Windows จัดการเอง), แล้ว mount `.ollama` model folder เข้า container แทนการ pull ใน container
+## Ollama Runs on the Windows Host
+
+Ollama is intentionally installed directly on the Windows host instead of running inside a Docker container.
+
+### Reason
+
+Many corporate Windows environments perform TLS certificate inspection.
+
+When attempting to pull models from inside Docker, Ollama commonly fails with errors such as:
+
+```text
+x509: certificate signed by unknown authority
+```
+
+Running Ollama directly on Windows avoids this issue because Windows manages the trusted certificate store.
+
+---
+
+# Model Storage
+
+Instead of downloading models inside Docker, the existing Windows model directory is mounted into the container.
+
+Example:
 
 ```yaml
 ollama:
   image: ollama/ollama:latest
+
   volumes:
-    - C:/Users/{username}/.ollama:/root/.ollama   # mount จาก Windows host
-  # ไม่มี ports expose ออกมา — backend/mcp-python เรียกผ่าน internal network เท่านั้น
+    - C:/Users/{username}/.ollama:/root/.ollama
+
   healthcheck:
     test: ["CMD", "ollama", "list"]
 ```
 
-**ห้าม** ใช้ `ollama-init` service ที่ pull model ผ่าน container อีก เพราะจะเจอ cert error ซ้ำ
+The container should only access the mounted models.
 
-## Model ที่ใช้ — ทำไมเลือก qwen2.5:3b
+It should never perform model downloads itself.
 
-ทดสอบมาแล้ว 2 ตัวบนเครื่อง 8GB RAM:
+---
 
-| Model | ขนาด | RAM ใช้ | Function calling | สรุป |
-|---|---|---|---|---|
-| `qwen3.6` | 23GB | ~16GB+ | **ไม่เสถียร** — หยุดหลัง register_scan ไม่เรียก tool ต่อ | ❌ อย่าใช้บน 8GB RAM |
-| `qwen2.5:3b` | 2GB | ~3GB | เสถียร เรียก tool ต่อเนื่องได้ | ✅ แนะนำ |
+# Do Not Use ollama-init
 
-ถ้าจะเปลี่ยน model แก้ที่ `.env`:
+Do **not** restore the old `ollama-init` service.
+
+That service attempted to execute:
+
+```text
+ollama pull
+```
+
+inside Docker, which reintroduced the TLS certificate problem.
+
+Models should always be downloaded directly on the Windows host.
+
+---
+
+# Recommended Model
+
+The project has been tested primarily on systems with **8 GB RAM**.
+
+| Model | Size | Approximate RAM | Function Calling | Recommendation |
+|--------|------|-----------------|------------------|----------------|
+| `qwen3.6` | 23 GB | 16 GB+ | Unstable; often stops after `register_scan` | Not recommended |
+| `qwen2.5:3b` | 2 GB | ~3 GB | Stable and reliable | Recommended |
+
+The default model should remain:
+
+```text
+OLLAMA_MODEL=qwen2.5:3b
+```
+
+---
+
+# Changing the Model
+
+Update the environment variable:
+
 ```env
 OLLAMA_MODEL=qwen2.5:3b
 ```
-แล้ว `docker compose restart backend mcp-python` (ไม่ต้อง build ใหม่)
 
-## System prompt ต้องเป็นภาษาอังกฤษ + step-by-step ชัดเจน
+After changing the model:
 
-ทดสอบแล้วว่าโมเดลขนาดเล็ก follow function calling instruction เป็นภาษาอังกฤษได้แม่นกว่าภาษาไทยมาก
-ดูตัวอย่างเต็มที่ `mcp-server-python/src/ollama_agent.py` — หลักการคือ:
-- บอกลำดับขั้นตอนชัดเจน (1, 2, 3...)
-- เน้นย้ำว่า "ห้ามหยุดหลัง step X — ต้องเรียก Y ต่อทันที"
-- ระบุ scan_id และ target list ที่อนุญาตซ้ำในท้าย prompt
+```bash
+docker compose restart backend mcp-python
+```
 
-## Debug function calling ไม่ทำงาน
+A full image rebuild is unnecessary.
 
-อาการ: log ขึ้น `[agent] AI finished — no more tool calls` ทั้งที่งานยังไม่เสร็จ
+---
 
-วิธี diagnose:
+# System Prompt
+
+The system prompt should remain in **English**.
+
+Testing has consistently shown that smaller language models follow function-calling instructions much more reliably in English than in Thai.
+
+A good prompt should:
+
+- clearly describe the workflow
+- number each required step
+- explicitly state which tool must be called next
+- repeat the permitted `scan_id`
+- repeat the allowed target list
+- instruct the model not to terminate early
+
+The complete implementation can be found in:
+
+```text
+mcp-server-python/src/ollama_agent.py
+```
+
+---
+
+# Function Calling Troubleshooting
+
+A common symptom is:
+
+```text
+[agent] AI finished — no more tool calls
+```
+
+even though the scan has not completed.
+
+---
+
+## Debugging Steps
+
+Monitor the agent logs:
+
 ```bash
 docker logs -f pentestai-mcp-python
-# ดูว่า iteration ไหนที่ AI หยุดเรียก tool
 ```
 
-ลำดับการแก้:
-1. เช็คว่า model เป็น `qwen2.5:3b` หรือเปล่า (ไม่ใช่ qwen3.6 หรือ model ใหญ่อื่น)
-2. เช็ค system prompt ว่าบังคับ step-by-step ชัดพอไหม
-3. ถ้ายังไม่ work ลอง `qwen2.5:7b` (ต้องการ RAM มากกว่า ~5GB)
+Determine the iteration where the model stopped issuing tool calls.
 
-## ย้ายไป Claude API ในอนาคต
+Then verify the following:
 
-แก้แค่ `ollama_agent.py` ไฟล์เดียว — **ไม่ต้องแตะ `guardrail.py`, `kali_executor.py`, `http_bridge.py`**
-เพราะ core logic แยกออกจาก AI provider แล้ว
+1. Confirm that the configured model is `qwen2.5:3b`.
+2. Review the system prompt to ensure the workflow is explicit and sequential.
+3. If additional capability is required, consider testing `qwen2.5:7b`, provided sufficient memory is available (approximately 5 GB or more).
+
+---
+
+# Future Migration to Claude API
+
+The project has already separated the AI provider from the execution logic.
+
+When migrating from Ollama to the Anthropic Claude API, only:
+
+```text
+mcp-server-python/src/ollama_agent.py
+```
+
+should require significant changes.
+
+The following components should remain unchanged:
+
+- `guardrail.py`
+- `kali_executor.py`
+- `http_bridge.py`
+
+The execution pipeline and security model are independent of the AI provider.
+
+---
+
+## Current Implementation
 
 ```python
-# เดิม — Ollama via OpenAI-compatible API
 from openai import OpenAI
-client = OpenAI(base_url=f"{ollama_url}/v1", api_key="ollama")
 
-# ใหม่ — Anthropic SDK
-from anthropic import Anthropic
-client = Anthropic(api_key=os.environ["ANTHROPIC_API_KEY"])
-# tool calling format ต่างกันเล็กน้อย (tool_use blocks แทน function_call)
-# ต้องแก้ loop ที่ parse response ด้วย
+client = OpenAI(
+    base_url=f"{ollama_url}/v1",
+    api_key="ollama",
+)
 ```
 
-อีกทางคือใช้ `mcp_server.py` (stdio) ตรงๆ ผ่าน Claude Desktop หรือ Claude Agent SDK โดยไม่ต้องเขียน agent loop เองเลย — Claude จัดการ tool calling ให้อัตโนมัติผ่าน MCP protocol
+---
+
+## Claude API Example
+
+```python
+from anthropic import Anthropic
+
+client = Anthropic(
+    api_key=os.environ["ANTHROPIC_API_KEY"]
+)
+```
+
+The primary implementation difference is the tool-calling response format.
+
+Ollama uses OpenAI-compatible function calling.
+
+Anthropic uses `tool_use` blocks.
+
+Only the response parsing loop should need to be adapted.
+
+---
+
+# Alternative Integration
+
+Another option is to bypass the custom agent loop entirely.
+
+The project already includes:
+
+```text
+mcp_server.py
+```
+
+which implements the official MCP protocol over stdio.
+
+This allows direct integration with:
+
+- Claude Desktop
+- Claude Code
+- Claude Agent SDK
+- Other MCP-compatible clients
+
+In this architecture, the MCP client performs tool orchestration automatically, eliminating the need for a custom agent loop.
+
+---
+
+# Do Not
+
+- Do not restore the `ollama-init` container.
+- Do not perform `ollama pull` inside Docker containers.
+- Do not change the default model from `qwen2.5:3b` without a specific reason.
+- Do not translate the system prompt into Thai.
+- Do not move provider-specific logic into `guardrail.py`, `kali_executor.py`, or `http_bridge.py`.
+- Do not couple the execution pipeline to a specific AI provider.
+```

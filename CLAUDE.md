@@ -2,108 +2,317 @@
 
 ## OVERVIEW
 
-DESTOROYAH เป็น web app ที่ใช้ Local AI (Ollama) สั่งงาน pentest tools จริงใน Kali Linux container
-รองรับ 2 โหมดสแกน: **Classic** (user เลือก tools เอง) และ **Agentic** (AI เลือก tools เอง ผ่าน MCP)
+DESTOROYAH is a web application that uses Local AI (Ollama) to execute real penetration testing tools inside a Kali Linux container.
+
+The application supports two scanning modes:
+
+- **Classic Mode** — Users manually select the security tools to run.
+- **Agentic Mode** — The AI autonomously selects the appropriate tools through the MCP server.
 
 ```
 Browser → Frontend (Next.js :3000)
               ↓
-         Backend (Express :4000) ←→ WebSocket realtime
+         Backend (Express :4000) ←→ WebSocket (Realtime)
               ↓
-         mcp-server-python (FastAPI :8088)
+     MCP Server (Python/FastAPI :8088)
               ↓                    ↓
-         Kali container      Ollama (:11434, host-mounted)
-         (docker exec)       qwen2.5:3b
+     Kali Container          Ollama (:11434, Host-mounted)
+      (docker exec)             qwen2.5:3b
               ↓
-         PostgreSQL (scan_outputs, scans, reports)
+     PostgreSQL (scans, scan_outputs, reports)
 ```
 
 ---
 
-## สถานะปัจจุบัน (สำคัญมาก — อ่านก่อนแก้โค้ด)
+## Current Architecture (Read Before Modifying Any Code)
 
-1. **มี MCP server แค่ตัวเดียว** — `mcp-server-python` (ใช้ `mcp` library จริง, รองรับทั้ง stdio สำหรับ Claude Desktop และ HTTP สำหรับ Ollama) Node.js `mcp-server` เดิมถูกลบออกไปแล้ว ห้ามสร้างใหม่
-2. **ไม่มี severity/CVSS logic แล้ว** — ตัดออกทั้งหมดตามคำขอ ระบบเก็บแค่ raw output จาก tool ลง `scan_outputs` table ไม่มี `findings` table อีกต่อไป
-3. **Guardrail สำคัญมาก** — AI (ไม่ว่า Ollama หรือ Claude) เลือก tool ได้เอง แต่ **target ต้องมาจาก user เท่านั้น** ผ่าน `register_scan` ก่อนเสมอ ห้ามแก้ guardrail.py ให้ AI กำหนด target เองได้
-4. **รันบน Docker Desktop + Windows** — ใช้ Ollama ที่ติดตั้งบน Windows host โดยตรง (ไม่ใช่ container) เพื่อเลี่ยงปัญหา TLS certificate ของ corporate network mount `.ollama` model folder เข้า container แทน pull ใหม่
+### 1. Only One MCP Server Exists
 
----
+The project uses **only one MCP server**, located in `mcp-server-python`.
 
-## Known Issues ที่แก้ไปแล้ว (อย่าทำซ้ำ)
+It uses the official `mcp` Python library and supports:
 
-| ปัญหา | สาเหตุ | วิธีแก้ที่ใช้ |
-|---|---|---|
-| `docker exec` ได้ output ว่างเปล่า | `demux=False` อ่าน multiplexed stream ผิด | ใช้ `demux=True` แยก stdout/stderr อัตโนมัติ |
-| `invalid target format` | shell regex (`grep -E`) ใน `run_tool.sh` parse ผิดบน Kali bash | validate ด้วย Python inline แทน regex shell |
-| Ollama ไม่เรียก tool ต่อจาก `register_scan` | system prompt ไม่ชัดเจนพอ + บาง model (เช่น qwen3.6) function calling ไม่เสถียร | ใช้ `qwen2.5:3b` แทน + เขียน system prompt เป็นภาษาอังกฤษ บังคับ step-by-step |
-| `UND_ERR_HEADERS_TIMEOUT` ตอน poll agent status | Node.js fetch default timeout สั้นเกินไปสำหรับ nikto/sqlmap ที่ใช้เวลานาน | wrap fetch ด้วย `AbortController` กำหนด timeout เอง + ถ้า poll timeout ให้ retry ไม่ throw |
-| npm install fail ด้วย `UNABLE_TO_GET_ISSUER_CERT_LOCALLY` | Docker Desktop Windows มี corporate SSL inspection | เขียน `.npmrc` ที่มี `strict-ssl=false` ใน Dockerfile ก่อน `npm install` |
-| Postgres `password authentication failed` | volume เก่าจำ password เดิมหลังเปลี่ยน `.env` | ต้อง `docker compose down -v` แล้ว `up` ใหม่ทุกครั้งที่เปลี่ยน DB_PASSWORD |
-| `relation "scan_outputs" does not exist` | schema เปลี่ยนแต่ volume เก่ายังอยู่ | เหมือนข้างบน — `down -v` ก่อนเสมอเมื่อแก้ `postgres/init.sql` |
+- stdio transport (Claude Desktop)
+- HTTP transport (Ollama)
+
+The previous Node.js MCP server has been permanently removed.
+
+**Do not recreate or reintroduce the Node.js MCP server.**
 
 ---
 
-## Conventions
+### 2. No Severity or CVSS Logic
 
-- ภาษาไทยใช้ใน comment และ UI text ที่ user-facing, ภาษาอังกฤษใช้ใน technical/system prompt (function calling ทำงานดีกว่าเมื่อ prompt เป็นอังกฤษ)
-- ทุก endpoint ที่เรียก Kali ต้องผ่าน `guardrail.validate_target()` ก่อนเสมอ ไม่มีข้อยกเว้น
-- ไม่ใช้ regex สำหรับ shell argument validation — ใช้ character whitelist (`set()` membership check) แทน เพราะ regex escaping มีปัญหาข้าม shell/Python/PowerShell บ่อย
-- `docker exec` ต้องใช้ `demux=True` เสมอเวลาอ่าน stdout/stderr แยกกัน
-- Fetch ระหว่าง services ที่อาจใช้เวลานาน (nmap, nikto, sqlmap) ต้อง wrap ด้วย timeout ที่ปรับได้ ห้ามใช้ default fetch timeout
+All severity scoring has been intentionally removed.
+
+The system now stores only the **raw tool output** inside the `scan_outputs` table.
+
+There is **no `findings` table** and no severity calculation.
+
+Do not add severity, CVSS, or vulnerability scoring logic back into the project unless explicitly requested.
 
 ---
 
-## คำสั่งที่ใช้บ่อยตอน dev
+### 3. Critical Guardrail
+
+The AI (whether Ollama or Claude) is allowed to decide **which tools** to execute.
+
+However, the AI must **never decide the target**.
+
+Targets must always come from the user and must first be registered through:
+
+```
+register_scan()
+```
+
+Every endpoint that interacts with Kali **must** validate the target using:
+
+```
+guardrail.validate_target()
+```
+
+Do **not** modify `guardrail.py` in any way that allows the AI to generate or alter scan targets.
+
+---
+
+### 4. Docker Desktop + Windows Environment
+
+The project is designed to run on Docker Desktop under Windows.
+
+Ollama runs directly on the Windows host instead of inside Docker to avoid TLS certificate issues caused by corporate SSL inspection.
+
+The Docker containers mount the existing Windows `.ollama` model directory rather than downloading models again.
+
+---
+
+### 5. No Authentication (Local Single-PC Deployment)
+
+The application is intended to run **locally on a single PC via Docker Desktop**, so there is **no authentication**.
+
+- There is no `users` table, no login page, and no JWT/token logic.
+- The previous vestigial token code (`localStorage.getItem("token")`, `Authorization` header, `/api/auth` routes, `auth.js`) has been **removed**. The backend never validated it.
+- `frontend/src/lib/api.js` sends no auth header.
+
+Do **not** reintroduce authentication unless the app is explicitly moved to a multi-user or network-exposed deployment. If auth is ever needed, prefer HTTP Basic Auth configured through `.env` over rebuilding JWT.
+
+---
+
+### 6. Database Persistence Is the Backend's Responsibility
+
+All PostgreSQL writes happen in the **backend (Express)**, never in the MCP server.
+
+- The MCP Python server is intentionally **stateless with respect to the database**. It only runs tools and returns raw output.
+- The **backend** generates the `scan_id`, inserts into `scans`, calls the MCP `/register_scan` and `/call_tool` endpoints, and persists results into `scan_outputs`. See `backend/src/routes/scans.js` (classic) and `agentic.js` (agentic).
+- Every successful DB write logs a `[db] ...` line to the backend console for observability. If tables are empty, check these logs first — and confirm `init.sql` actually ran (see the `docker compose down -v` note below).
+
+Do **not** add database logic to the MCP server.
+
+---
+
+### 7. Command Monitor
+
+The Monitor page shows every tool command sent to Kali (both Classic and Agentic modes).
+
+- Command history is recorded **in-memory inside the MCP Python bridge** (`http_bridge.py`), because every tool call — including AI-issued ones — flows through `/call_tool`. This is the single source of truth.
+- The bridge exposes `GET /monitor?limit=` and `DELETE /monitor`.
+- The backend `/api/monitor` route **proxies to `mcp-python`** (`MCP_PYTHON_URL`). It must **not** point to the removed Node.js MCP server (`mcp-server:3001`).
+- The frontend Monitor page **polls** `/api/monitor` every 2 seconds (the bridge does not push over WebSocket). History is in-memory only and does not persist across MCP restarts.
+
+---
+
+## Known Issues (Already Fixed — Do Not Reintroduce)
+
+| Problem | Root Cause | Implemented Fix |
+|----------|------------|-----------------|
+| `docker exec` returned empty output | `demux=False` incorrectly handled multiplexed streams | Always use `demux=True` and read stdout/stderr separately |
+| `invalid target format` | Shell regex (`grep -E`) behaved inconsistently in Kali Bash | Perform validation using inline Python instead of shell regex |
+| Ollama stopped after `register_scan` | System prompt was unclear and some models (e.g. qwen3.6) had unstable function calling | Use `qwen2.5:3b` with an English step-by-step system prompt |
+| `UND_ERR_HEADERS_TIMEOUT` while polling agent status | Default Node.js fetch timeout was too short for long-running tools | Wrap fetch with `AbortController`, configure custom timeout, and retry polling instead of throwing |
+| `UNABLE_TO_GET_ISSUER_CERT_LOCALLY` during `npm install` | Corporate SSL inspection inside Docker Desktop | Create `.npmrc` with `strict-ssl=false` before running `npm install` |
+| PostgreSQL password authentication failed | Existing Docker volume still contained the previous password | Run `docker compose down -v` before rebuilding whenever `DB_PASSWORD` changes |
+| `relation "scan_outputs" does not exist` | PostgreSQL schema changed while the old volume remained | Run `docker compose down -v` whenever `postgres/init.sql` changes |
+
+---
+
+## Project Conventions
+
+### Language
+
+- Use **Thai** for:
+  - UI text
+  - User-facing messages
+  - Code comments
+
+- Use **English** for:
+  - System prompts
+  - Technical documentation
+  - AI function-calling prompts
+
+English prompts produce significantly more reliable function-calling behavior.
+
+---
+
+### Guardrail
+
+Every endpoint that executes commands inside the Kali container must call:
+
+```
+guardrail.validate_target()
+```
+
+There are **no exceptions**.
+
+---
+
+### Input Validation
+
+Do **not** use regex for shell argument validation.
+
+Instead, validate characters using a whitelist (character set membership).
+
+Regex escaping behaves inconsistently across:
+
+- Bash
+- Python
+- PowerShell
+
+Character whitelisting is more predictable and maintainable.
+
+---
+
+### Docker Exec
+
+Whenever using Docker SDK:
+
+```
+docker exec
+```
+
+Always use:
+
+```
+demux=True
+```
+
+Never use `demux=False`.
+
+---
+
+### Service-to-Service Requests
+
+Requests that may take a long time (for example `nmap`, `nikto`, `sqlmap`, or `gobuster`) must:
+
+- wrap `fetch()` using `AbortController`
+- use a configurable timeout
+- retry polling instead of failing immediately
+
+Never rely on the default fetch timeout.
+
+---
+
+## Common Development Commands
+
+### Start the Entire Stack
 
 ```bash
-# รันทั้ง stack
 docker compose up --build
+```
 
-# รีเซ็ต DB หลังแก้ schema
-docker compose down -v && docker compose up --build
+### Reset PostgreSQL After Schema Changes
 
+```bash
+docker compose down -v
+docker compose up --build
+```
 
-# ดู AI ส่ง command อะไรไป Kali บ้าง (realtime)
+### Watch Commands Running Inside Kali
+
+```bash
 docker exec -it pentestai-kali bash
+
 watch -n 1 "ps aux | grep -E 'nmap|nikto|sqlmap|gobuster|whatweb' | grep -v grep"
+```
 
-# ดู log การตัดสินใจของ Ollama agent
+### Monitor MCP Decision Logs
+
+```bash
 docker logs -f pentestai-mcp-python
+```
 
-# ทดสอบ MCP endpoints ตรงๆ ไม่ผ่าน UI
-curl -X POST http://localhost:8088/register_scan -H "Content-Type: application/json" \
-  -d '{"scan_id":"test-1","targets":["scanme.nmap.org"]}'
-curl -X POST http://localhost:8088/call_tool -H "Content-Type: application/json" \
-  -d '{"tool":"nmap","scan_id":"test-1","target":"scanme.nmap.org"}'
+### Test MCP Endpoints Directly
+
+Register a scan:
+
+```bash
+curl -X POST http://localhost:8088/register_scan \
+-H "Content-Type: application/json" \
+-d '{
+  "scan_id":"test-1",
+  "targets":["scanme.nmap.org"]
+}'
+```
+
+Execute a tool:
+
+```bash
+curl -X POST http://localhost:8088/call_tool \
+-H "Content-Type: application/json" \
+-d '{
+  "tool":"nmap",
+  "scan_id":"test-1",
+  "target":"scanme.nmap.org"
+}'
 ```
 
 ---
 
-## โครงสร้างโปรเจกต์
+## Project Structure
 
 ```
 DESTOROYAH/
-├── CLAUDE.md                    ← ไฟล์นี้
-├── README.md                    ← setup guide สำหรับคนทั่วไป
+├── CLAUDE.md                    ← This file
+├── README.md                    ← Setup guide
 ├── docker-compose.yml
-├── docker-compose.gpu.yml       ← optional override ถ้ามี nvidia-container-toolkit
+├── docker-compose.gpu.yml       ← Optional NVIDIA override
 ├── .env.example
 │
-├── frontend/                    Next.js 14 — ดู .claude/skills/frontend/
-├── backend/                     Express + Socket.IO — ดู .claude/skills/backend/
-├── mcp-server-python/           MCP server (stdio + HTTP) — ดู .claude/skills/mcp-server/
-├── kali-tools/                  Kali Dockerfile + run_tool.sh — ดู .claude/skills/kali/
-├── postgres/                    init.sql — ดู .claude/skills/postgres/
+├── frontend/                    Next.js 14
+│   └── Read .claude/skills/frontend/
 │
-└── .claude/skills/              SKILL.md แยกตาม component (อ่านก่อนแก้ไฟล์ใน folder นั้น)
-    ├── frontend/SKILL.md
-    ├── backend/SKILL.md
-    ├── mcp-server/SKILL.md
-    ├── kali/SKILL.md
-    ├── ollama/SKILL.md
-    └── postgres/SKILL.md
+├── backend/                     Express + Socket.IO
+│   └── Read .claude/skills/backend/
+│
+├── mcp-server-python/           MCP Server (stdio + HTTP)
+│   └── Read .claude/skills/mcp-server/
+│
+├── kali-tools/                  Kali image + run_tool.sh
+│   └── Read .claude/skills/kali/
+│
+├── postgres/                    init.sql
+│   └── Read .claude/skills/postgres/
+│
+└── .claude/
+    └── skills/
+        ├── frontend/SKILL.md
+        ├── backend/SKILL.md
+        ├── mcp-server/SKILL.md
+        ├── kali/SKILL.md
+        ├── ollama/SKILL.md
+        └── postgres/SKILL.md
 ```
----
-## Avoid
 
-- Avoid using emojis.
+---
+
+## Things to Avoid
+
+- Do not recreate the old Node.js MCP server.
+- Do not reintroduce severity, CVSS, or findings logic.
+- Do not reintroduce authentication (JWT, tokens, `users` table, login page) for the local single-PC deployment.
+- Do not add database logic to the MCP server — the backend owns all persistence.
+- Do not point the `/api/monitor` proxy at the removed `mcp-server:3001`; it must use `MCP_PYTHON_URL`.
+- Never allow the AI to determine scan targets.
+- Never bypass `guardrail.validate_target()`.
+- Do not use shell regex for input validation.
+- Do not use `docker exec` with `demux=False`.
+- Do not rely on the default `fetch()` timeout for long-running operations.
+- Do not use emojis in code, documentation, UI, or comments.
