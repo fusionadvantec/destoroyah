@@ -26,9 +26,6 @@ All AI-related logic has been moved to **`mcp-server-python`**.
 
 ```
 src/routes/
-├── auth.js
-│   Login and registration
-│   Uses SHA-256 password hashing (demo only, not production-grade)
 │
 ├── scans.js
 │   Classic Mode
