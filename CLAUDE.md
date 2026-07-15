@@ -39,6 +39,40 @@ The previous Node.js MCP server has been permanently removed.
 
 **Do not recreate or reintroduce the Node.js MCP server.**
 
+#### One core, two transports
+
+There is a **single tool core** — `guardrail.py` + `kali_executor.py` + `TOOL_DEFINITIONS` (defined in `mcp_server.py`) — wrapped by two transports. Never fork this core; both transports must share it so the guardrail is identical on every path.
+
+```
+                            +- mcp_server.py  (stdio / JSON-RPC) --> Claude Desktop
+core (guardrail + executor) |
++ TOOL_DEFINITIONS          +- http_bridge.py (FastAPI REST :8088) -> Ollama + Backend
+```
+
+#### Why Ollama needs REST, not MCP (key design fact)
+
+MCP is a JSON-RPC protocol (stdio/SSE) that only MCP-aware clients like Claude Desktop speak. **Ollama does not speak MCP.** It only speaks HTTP REST (OpenAI-compatible `POST /v1/chat/completions`) with function calling — and function calling only *names* a tool call; it never *runs* it.
+
+Therefore `http_bridge.py` is **not a real MCP server** — it is a thin FastAPI wrapper that exposes the same tool registry over plain HTTP so Ollama and the backend can reach it. Do not try to make Ollama talk MCP, and do not claim the bridge implements the MCP protocol.
+
+REST endpoints (`http_bridge.py` + `main.py`), all sharing the same guardrail + executor:
+
+| Endpoint | MCP equivalent | Caller |
+|---|---|---|
+| `GET /tools` | `list_tools()` | Ollama agent |
+| `POST /register_scan` | (setup) | Backend |
+| `POST /call_tool` | `call_tool()` | Backend + agent |
+| `POST /agent/run` | (agent trigger) | Backend |
+| `GET /agent/status/{scan_id}` | (poll) | Backend |
+| `GET`/`DELETE /monitor` | (observability) | Backend proxy |
+
+#### The Ollama agent loop (`ollama_agent.py`)
+
+Because Ollama cannot execute tools, `OllamaAgent.run_scan()` is the mediator loop (max 8 iterations): pull `/tools` -> call Ollama chat with the tool schemas -> Ollama returns `tool_calls` -> agent POSTs each call back to its own `/call_tool` (guardrail runs here, then `docker exec` into Kali) -> feed raw output back as a `role: "tool"` message -> repeat until Ollama stops calling tools.
+
+- The loop **force-overwrites `scan_id` on every tool call** (`fn_args["scan_id"] = scan_id`) so the AI cannot spoof a different session. Keep this.
+- The backend starts it via `POST /agent/run` and polls `GET /agent/status/{scan_id}`; only the backend writes results to PostgreSQL (see section 6).
+
 ---
 
 ### 2. No Severity or CVSS Logic

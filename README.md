@@ -27,6 +27,22 @@ Browser → Frontend (Next.js :3000)
 
 ---
 
+## Tech Stack
+
+| Layer | Tech | หน้าที่ |
+|---|---|---|
+| Frontend | Next.js 14 (App Router), Tailwind, Socket.IO client | UI สร้าง scan, ดูผล, หน้า Monitor |
+| Backend | Express + Socket.IO + `pg` + Redis client | เจ้าของ DB ทั้งหมด, orchestrate scan pipeline, ส่ง realtime |
+| MCP Server | Python / FastAPI + official `mcp` lib + Docker SDK | รัน tool ใน Kali, guardrail, Ollama agent loop |
+| AI | Ollama `qwen2.5:3b` (OpenAI-compatible API) | เลือก tool เองในโหมด agentic |
+| Kali | Kali Linux container + `run_tool.sh` | รัน pentest tools จริง |
+| Data | PostgreSQL (scans / scan_outputs / reports) | เก็บ raw output ดิบ (ไม่มี severity/CVSS) |
+| Bus | Redis pub/sub | ส่ง event realtime จาก pipeline → Socket.IO |
+
+> ไม่มีระบบ auth — แอปรันแบบ local เครื่องเดียวผ่าน Docker Desktop (ดู `CLAUDE.md` ข้อ 5)
+
+---
+
 ## Requirements
 
 - Docker Desktop (Windows/Mac/Linux)
@@ -76,8 +92,7 @@ docker compose up --build
 
 ครั้งแรกใช้เวลา ~10-15 นาที (build Kali image)
 
-เปิด **http://localhost:3000**
-Login: `admin@pentestai.local` / `admin1234`
+เปิด **http://localhost:3000** ได้เลย — ไม่มีหน้า login (รันแบบ local เครื่องเดียว จึงไม่มีระบบ auth)
 
 ---
 
@@ -136,14 +151,73 @@ AI เรียก nmap(target="google.com")        → ❌ บล็อก ไ�
 
 ---
 
-## MCP Server — ใช้กับ Claude Desktop ได้ด้วย
+## MCP กับ Ollama — ทำไมต้องเป็น REST API (จุดออกแบบสำคัญที่สุด)
 
-`mcp-server-python` รองรับทั้ง:
-- **HTTP mode** (FastAPI :8088) — ที่ Ollama agent loop ใช้อยู่ตอนนี้
-- **stdio mode** — สำหรับต่อกับ **Claude Desktop** โดยตรง
+### ปัญหา: Ollama พูด MCP protocol ไม่ได้
+
+**MCP (Model Context Protocol)** ของ Anthropic ออกแบบมาให้ client อย่าง **Claude Desktop** คุยกับ tool server ผ่าน **stdio** (JSON-RPC บน stdin/stdout) หรือ SSE โดยมี handshake `initialize` / `list_tools` / `call_tool` ตาม spec
+
+แต่ **Ollama ไม่รู้จัก MCP เลย** — Ollama พูดได้แค่ **HTTP REST แบบ OpenAI-compatible** (`POST /v1/chat/completions`) ซึ่งรองรับ **function calling**: เราส่ง `tools` schema เข้าไป มันจะตอบ `tool_calls` กลับมาว่า "อยากเรียก tool ไหน args อะไร" — แต่ **มันไม่ได้รัน tool ให้** เราต้องเป็นคนรันเองแล้วป้อนผลกลับเข้าไปให้มันอ่านต่อ
+
+### วิธีแก้: core เดียว หุ้มด้วย 2 transport
+
+`mcp-server-python` มี **โค้ด core ชุดเดียว** (`guardrail.py` + `kali_executor.py` + `TOOL_DEFINITIONS`) แล้วเปิดออก 2 ทาง:
+
+```
+                            ┌─ mcp_server.py  (stdio / JSON-RPC) ──→ Claude Desktop
+core เดียวกัน ──────────────┤
+guardrail + kali_executor   └─ http_bridge.py (FastAPI REST :8088) ─→ Ollama + Backend
+```
+
+> ตัว HTTP bridge **ไม่ได้ implement MCP protocol จริง** — มันแค่ expose tool registry เดียวกันผ่าน HTTP ธรรมดา เพื่อให้ Ollama agent loop และ backend เรียกได้ (ดู comment หัวไฟล์ `http_bridge.py`)
+
+### REST API ที่ต้องสร้าง — 5 endpoint (`http_bridge.py` + `main.py`)
+
+| Method + Path | เทียบเท่า MCP | ใครเรียก | ทำอะไร |
+|---|---|---|---|
+| `GET /tools` | `list_tools()` | Ollama agent | คืน tool schema → เอาไปแปลงเป็น OpenAI function format |
+| `POST /register_scan` | — | Backend | ล็อก target allowlist เข้า guardrail (ก่อนเริ่ม scan) |
+| `POST /call_tool` | `call_tool()` | Backend + agent | **guardrail check → `docker exec` เข้า Kali → คืน raw output** |
+| `POST /agent/run` | — | Backend | สั่ง Ollama เริ่ม agentic loop (async, คืน `scan_id` ทันที) |
+| `GET /agent/status/{scan_id}` | — | Backend | poll สถานะ job (`running` / `done` / `error`) |
+| `GET`/`DELETE /monitor` | — | Backend (proxy) | command history in-memory ให้หน้า Monitor |
+
+request body ของ 2 ตัวหลัก:
+
+```jsonc
+// POST /register_scan
+{ "scan_id": "uuid", "targets": ["scanme.nmap.org"] }
+
+// POST /call_tool
+{ "tool": "nmap", "scan_id": "uuid", "target": "scanme.nmap.org", "flags": "-sV --open -T3" }
+```
+
+### Ollama "คุยกับ Kali และ backend" ได้ยังไง — agent loop (`ollama_agent.py`)
+
+เพราะ Ollama รันไม่ได้ ตัว `OllamaAgent.run_scan()` จึงเป็น **ตัวกลาง** วนลูป (สูงสุด 8 รอบ):
+
+1. `GET /tools` → แปลง schema เป็น OpenAI function format
+2. ยิง `POST {OLLAMA_URL}/v1/chat/completions` พร้อม `tools=[...]` (ใช้ `openai` client ชี้ไปที่ Ollama, `api_key="ollama"`)
+3. Ollama ตอบ `tool_calls` เช่น `nmap(target="scanme.nmap.org")`
+4. agent เอา tool call นั้นไป **ยิง HTTP `POST /call_tool` กลับเข้า bridge ตัวเอง** → ผ่าน `guardrail.validate_target()` → `kali_executor` ใช้ Docker SDK `exec_run(..., demux=True)` รัน `run_tool.sh` ใน container `pentestai-kali`
+5. เอา raw output ป้อนกลับเข้า `messages` เป็น `role: "tool"` → วนข้อ 2 ใหม่ จน Ollama ไม่เรียก tool อีก = จบ แล้วเก็บผลไว้ที่ `_agent_jobs[scan_id]`
+
+ฝั่ง **backend** (`agentic.js`) เป็นคนเริ่มด้วย `POST /agent/run` แล้ว **poll** `GET /agent/status/{scan_id}` ทุก 3 วินาที (ผ่าน `fetchWithTimeout` กัน `UND_ERR_HEADERS_TIMEOUT`) เมื่อ `done` จึงดึง `tool_calls` ไปเขียนลง PostgreSQL — **การเขียน DB เป็นหน้าที่ของ backend เท่านั้น** MCP server stateless ต่อ DB
+
+### ทำไม flow นี้ปลอดภัย (guardrail)
+
+ไม่ว่าจะมาทาง stdio (Claude) หรือ REST (Ollama) ทุก path เรียก `guardrail.validate_target()` **ตัวเดียวกัน**:
+
+- **AI เลือก tool ได้** แต่ **เปลี่ยน target ไม่ได้** — target ต้องอยู่ใน allowlist ที่ user register ผ่าน `register_scan()` เท่านั้น
+- agent loop ยัง **force `scan_id` ทับทุก tool call** กัน AI ใส่ scan_id มั่ว
+- `kali_executor` + `run_tool.sh` validate อักขระ target ด้วย **whitelist (ไม่ใช่ regex)** กัน shell injection
+
+### ใช้กับ Claude Desktop (stdio mode)
+
+core เดียวกันนี้ต่อกับ Claude Desktop ได้เลยผ่าน stdio:
 
 ```bash
-cd mcp-server-python
+cd mcp-server-python/src
 python mcp_server.py   # stdio mode
 ```
 
