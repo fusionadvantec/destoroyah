@@ -19,7 +19,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 RUN wget -O /tmp/subfinder.zip \
-    https://github.com/projectdiscovery/subfinder/releases/latest/download/subfinder_2.13.0_linux_amd64.zip \
+    https://github.com/projectdiscovery/subfinder/releases/latest/download/subfinder_2.15.0_linux_amd64.zip \
     && unzip /tmp/subfinder.zip -d /tmp/subfinder \
     && mv /tmp/subfinder/subfinder /usr/local/bin/subfinder \
     && chmod +x /usr/local/bin/subfinder \
