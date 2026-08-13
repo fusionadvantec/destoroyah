@@ -1,4 +1,4 @@
-"use client";
+"use client"; // This page is client-side rendered because it needs to poll the scan status and outputs in real-time
 import { Suspense, useEffect, useRef, useState } from "react";
 import { useParams } from "next/navigation";
 import { api } from "../../../lib/api";

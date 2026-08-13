@@ -17,6 +17,7 @@ import logging
 from collections import deque
 
 from fastapi import FastAPI, HTTPException
+from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel
 
 from guardrail import guardrail
@@ -107,8 +108,12 @@ async def call_tool(req: CallToolRequest):
 
     started = _now_ms()
     try:
-        result = executor.run_tool(
-            tool=req.tool, target=req.target, flags=req.flags, scan_id=req.scan_id
+        # executor.run_tool เป็น blocking (docker exec) — ต้อง offload ไป threadpool
+        # ไม่งั้นจะ block event loop ทั้งเส้น ทำให้ /agent/status และ /health ค้าง
+        # (เป็นสาเหตุที่ scan ค้างสถานะ running และ container ขึ้น unhealthy)
+        result = await run_in_threadpool(
+            executor.run_tool,
+            tool=req.tool, target=req.target, flags=req.flags, scan_id=req.scan_id,
         )
         result["raw_output"] = result["raw_output"][:3000]
 

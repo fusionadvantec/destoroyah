@@ -67,32 +67,38 @@ mkdir -p "$OUTDIR"
 
 echo "[run_tool] tool=$TOOL target=$TARGET flags=${FLAGS:-default}" >&2
 
+# ── Hard time cap ต่อ 1 tool ──────────────────────────────
+# ป้องกัน tool (โดยเฉพาะ nikto/gobuster/sqlmap) รันค้างไม่จบ จน agent httpx timeout
+# แล้วทำให้ทั้ง agentic loop พัง — ต้องน้อยกว่า httpx timeout ฝั่ง agent (600s) มากๆ
+# `timeout` คืน 124 เมื่อครบเวลา; ทุก tool มี `|| true` อยู่แล้วจึง cat ผลบางส่วนที่ได้ออกมา
+NET_TIMEOUT=180
+
 # ── Run tools ─────────────────────────────────────────────
 case "$TOOL" in
     nmap)
         FLAGS="${FLAGS:--sV --open -T3}"
-        nmap $FLAGS "$TARGET" -oX "$OUTDIR/nmap.xml" 2>&1
+        timeout ${NET_TIMEOUT}s nmap $FLAGS "$TARGET" -oX "$OUTDIR/nmap.xml" 2>&1 || true
         cat "$OUTDIR/nmap.xml" 2>/dev/null || echo ""
         ;;
     nikto)
-        nikto -h "$TARGET" -Format json -output "$OUTDIR/nikto.json" 2>&1 || true
+        timeout ${NET_TIMEOUT}s nikto -h "$TARGET" -Format json -output "$OUTDIR/nikto.json" 2>&1 || true
         cat "$OUTDIR/nikto.json" 2>/dev/null || echo '{"vulnerabilities":[]}'
         ;;
     gobuster)
         WORDLIST="/usr/share/dirb/wordlists/common.txt"
-        gobuster dir -u "$TARGET" -w "$WORDLIST" -o "$OUTDIR/gobuster.txt" -q --no-error 2>&1 || true
+        timeout ${NET_TIMEOUT}s gobuster dir -u "$TARGET" -w "$WORDLIST" -o "$OUTDIR/gobuster.txt" -q --no-error 2>&1 || true
         cat "$OUTDIR/gobuster.txt" 2>/dev/null || echo "no results"
         ;;
     sqlmap)
-        sqlmap -u "$TARGET" --batch --level=1 --risk=1 \
-            --output-dir="$OUTDIR/sqlmap" --no-logging 2>&1 | tail -50
+        timeout ${NET_TIMEOUT}s sqlmap -u "$TARGET" --batch --level=1 --risk=1 \
+            --output-dir="$OUTDIR/sqlmap" --no-logging 2>&1 | tail -50 || true
         ;;
     whatweb)
-        whatweb "$TARGET" --log-json="$OUTDIR/whatweb.json" --quiet 2>&1 || true
+        timeout ${NET_TIMEOUT}s whatweb "$TARGET" --log-json="$OUTDIR/whatweb.json" --quiet 2>&1 || true
         cat "$OUTDIR/whatweb.json" 2>/dev/null || echo '[]'
         ;;
     dnsrecon)
-        dnsrecon -d "$TARGET" -j "$OUTDIR/dnsrecon.json" 2>&1 || true
+        timeout ${NET_TIMEOUT}s dnsrecon -d "$TARGET" -j "$OUTDIR/dnsrecon.json" 2>&1 || true
         cat "$OUTDIR/dnsrecon.json" 2>/dev/null || echo '[]'
         ;;
 esac

@@ -60,14 +60,34 @@ class TargetGuardrail:
 
         return False, (
             f"Target '{target}' ไม่อยู่ใน allowlist ของ scan นี้ "
-            f"(อนุญาตเฉพาะ: {', '.join(session.allowed_targets)})"
+            f"(อนุญาตเฉพาะ: {', '.join(session.allowed_targets)}). "
+            f"ส่ง target เป็น host เดียวแบบเปล่าๆ เท่านั้น ห้ามมี http:// ห้ามมี :port ห้ามมีเว้นวรรค/หลาย target"
         )
 
     def _normalize(self, target: str) -> str:
-        """ลบ http:// https:// path และ trailing slash ออก"""
+        """ลบ http:// https:// path trailing slash และ :port ออก — เหลือแค่ host
+
+        หมายเหตุ: การตัด port ออกไม่ได้ทำให้ AI เปลี่ยน host ได้ — host ยังต้องตรง
+        allowlist อยู่ดี เป็นแค่การ normalize ให้ 'host:80' กับ 'host' ถือว่าตัวเดียวกัน
+        """
         t = re.sub(r"^https?://", "", target.strip())
         t = t.split("/")[0]
+        t = self._strip_port(t)
         return t.lower()
+
+    def _strip_port(self, host: str) -> str:
+        """ตัด :port ท้าย host ออก โดยไม่พังกรณี IPv6"""
+        # IPv6 มี bracket: [::1]:80 -> ::1
+        if host.startswith("["):
+            end = host.find("]")
+            return host[1:end] if end != -1 else host
+        # host:port หรือ ipv4:port — ตัดเฉพาะ :digits ท้าย และเฉพาะเมื่อมี colon เดียว
+        # (หลาย colon โดยไม่มี bracket = bare IPv6 ปล่อยไว้)
+        if host.count(":") == 1:
+            left, right = host.rsplit(":", 1)
+            if right.isdigit():
+                return left
+        return host
 
     def _target_matches(self, target: str, allowed: str) -> bool:
         # ตรงตัวเป๊ะ
