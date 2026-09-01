@@ -1,8 +1,8 @@
 "use client";
-import { Suspense, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { api } from "../../lib/api";
-import { ChevronRight, ChevronLeft, Target, Cpu, FileCheck, Play, X } from "lucide-react";
+import { ChevronRight, ChevronLeft, Target, Cpu, FileCheck, Play, X, Sliders, Bot } from "lucide-react";
 
 const TOOLS_LIST = ["nmap","nikto","gobuster","sqlmap","whatweb","dnsrecon"];
 
@@ -23,18 +23,58 @@ const SCAN_TYPES = [
 ];
 const EST = { quick: "~10 min", full: "~60 min", webapp: "~30 min", agentic: "~15-30 min" };
 
+// ประกอบ preview ของ flags จาก params (mirror ของ tool_params.build_flags ฝั่ง backend)
+// optional ที่ไม่ได้เลือก → ไม่ใส่อะไร (ตรงกับ behavior จริง)
+function buildFlagPreview(spec, params) {
+  if (!spec) return "";
+  const tokens = [];
+  for (const p of spec) {
+    const v = params?.[p.name];
+    if (p.type === "bool") {
+      if (v === true) tokens.push(p.flag);
+      continue;
+    }
+    if (v === undefined || v === null || String(v).trim() === "") continue;
+    const val = String(v).trim();
+    if (p.type === "enum" && p.choices && !p.choices.includes(val)) continue;
+    if (p.style === "attached") tokens.push(`${p.flag}${val}`);
+    else if (p.style === "equals") tokens.push(`${p.flag}=${val}`);
+    else tokens.push(`${p.flag} ${val}`);
+  }
+  return tokens.join(" ");
+}
+
 function NewScanContent() {
   const router = useRouter();
   const [step, setStep] = useState(1);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [toolSpec, setToolSpec] = useState({});      // { tool: [paramSpec...] }
+  const [aiProvider, setAiProvider] = useState(null); // { provider, model }
   const [form, setForm] = useState({
     projectName: "", targets: [], targetInput: "",
     scanType: "quick", tools: ["nmap","whatweb"],
     intensity: "normal", inScope: "", outScope: "", authorized: false,
+    params: {}, // { tool: { paramName: value } }
   });
 
+  // โหลด spec ของ parameter + provider ที่ตั้งค่าไว้
+  useEffect(() => {
+    api.getToolParams().then((r) => setToolSpec(r.tools || {})).catch(() => setToolSpec({}));
+    api.getSettings().then(setAiProvider).catch(() => setAiProvider(null));
+  }, []);
+
   const set = (k, v) => setForm(f => ({ ...f, [k]: v }));
+
+  const setParam = (tool, name, value) =>
+    setForm(f => {
+      const toolParams = { ...(f.params[tool] || {}) };
+      if (value === false || value === undefined || value === "") delete toolParams[name];
+      else toolParams[name] = value;
+      const params = { ...f.params, [tool]: toolParams };
+      if (Object.keys(toolParams).length === 0) delete params[tool];
+      return { ...f, params };
+    });
 
   const addTarget = () => {
     const v = form.targetInput.trim();
@@ -57,11 +97,13 @@ function NewScanContent() {
     try {
       let scanId;
       if (form.scanType === "agentic") {
-        // Agentic mode — AI เลือก tool เอง ผ่าน Python MCP agent
+        // Agentic mode — AI เลือก tool + parameter เอง ผ่าน provider ที่ตั้งใน Settings
         const res = await api.createAgenticScan({
           projectName: form.projectName,
           targets: form.targets,
           objective: "หาช่องโหว่ความปลอดภัยทั้งหมดบน target ที่กำหนด เลือก tool ที่เหมาะสมเอง",
+          provider: aiProvider?.provider,
+          model: aiProvider?.model,
         });
         scanId = res.scanId;
       } else {
@@ -69,6 +111,7 @@ function NewScanContent() {
           projectName: form.projectName, targets: form.targets,
           scanType: form.scanType, tools: form.tools,
           intensity: form.intensity, inScope: form.inScope, outScope: form.outScope,
+          params: form.params, // parameter ที่ user เลือก (optional)
         });
         scanId = res.scanId;
       }
@@ -77,6 +120,7 @@ function NewScanContent() {
   };
 
   const stepLabels = ["Target","Scan type","Authorization","Confirm"];
+  const isAgentic = form.scanType === "agentic";
 
   return (
     <div style={{ maxWidth: 640, margin: "0 auto" }}>
@@ -165,13 +209,22 @@ function NewScanContent() {
               </div>
             ))}
           </div>
-          {form.scanType === "agentic" ? (
+          {isAgentic ? (
             <div style={{ background: "var(--brand-dim)", border: "1px solid var(--brand)", borderRadius: 8, padding: "12px 14px" }}>
-              <div style={{ fontSize: 13, fontWeight: 500, color: "#7db8f0", marginBottom: 6 }}>Agentic Mode</div>
+              <div style={{ fontSize: 13, fontWeight: 500, color: "#7db8f0", marginBottom: 6, display: "flex", alignItems: "center", gap: 6 }}>
+                <Bot size={14} /> Agentic Mode
+              </div>
               <p style={{ fontSize: 12, color: "#8b949e", lineHeight: 1.6 }}>
-                AI จะตัดสินใจเองว่าจะเรียก tool ไหนและลำดับไหน (nmap, nikto, gobuster, sqlmap, whatweb, dnsrecon)
-                โดย <b style={{ color: "#7db8f0" }}>target ถูกล็อกตายตัว</b> — AI ไม่สามารถ scan เป้าหมายอื่นนอกจากที่คุณกำหนดได้
+                AI จะตัดสินใจเองว่าจะเรียก tool ไหน ลำดับไหน <b style={{ color: "#7db8f0" }}>และเลือก parameter ของแต่ละ tool เอง</b>
+                {" "}(nmap, nikto, gobuster, sqlmap, whatweb, dnsrecon)
+                โดย <b style={{ color: "#7db8f0" }}>target ถูกล็อกตายตัว</b> — AI ไม่สามารถ scan เป้าหมายอื่นได้
               </p>
+              <div style={{ marginTop: 10, fontSize: 12, color: "#8b949e", display: "flex", alignItems: "center", gap: 6 }}>
+                <Cpu size={12} /> AI Provider:{" "}
+                <b style={{ color: "#7db8f0" }}>{aiProvider?.provider || "ollama"}</b>
+                {aiProvider?.model ? <span style={{ color: "var(--text2)" }}>· {aiProvider.model}</span> : null}
+                <a href="/settings" style={{ color: "var(--brand)", marginLeft: 6, fontSize: 11 }}>เปลี่ยนใน Settings</a>
+              </div>
             </div>
           ) : (
             <>
@@ -204,7 +257,26 @@ function NewScanContent() {
                   );
                 })}
               </div>
-              <label style={{ display: "block", fontSize: 13, fontWeight: 500, marginBottom: 8 }}>Intensity</label>
+
+              {/* Parameter configuration ต่อ tool (optional) */}
+              {form.tools.length > 0 && (
+                <div style={{ marginBottom: 16 }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8, fontSize: 13, fontWeight: 500 }}>
+                    <Sliders size={13} /> Parameters <span style={{ color: "var(--text2)", fontWeight: 400, fontSize: 12 }}>(ตัวเลือกเสริม — ไม่กรอกก็ใช้ค่า default)</span>
+                  </div>
+                  {form.tools.map(tool => (
+                    <ToolParamPanel
+                      key={tool}
+                      tool={tool}
+                      spec={toolSpec[tool] || []}
+                      values={form.params[tool] || {}}
+                      onChange={(name, value) => setParam(tool, name, value)}
+                    />
+                  ))}
+                </div>
+              )}
+
+              <label style={{ display: "block", fontSize: 13, fontWeight: 500, marginBottom: 8 }}>Intensity <span style={{ color: "var(--text2)", fontWeight: 400, fontSize: 12 }}>(ใช้เป็น default ของ nmap เมื่อไม่ตั้ง parameter เอง)</span></label>
               <div style={{ display: "flex", gap: 8 }}>
                 {["stealth","normal","aggressive"].map(i => (
                   <div key={i} onClick={() => set("intensity", i)} style={{
@@ -263,20 +335,50 @@ function NewScanContent() {
             <Play size={13} /> สรุปก่อนเริ่ม scan
           </div>
           <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13, marginBottom: 16 }}>
-            {[
-              ["Project", form.projectName],
-              ["Target", form.targets.join(", ")],
-              ["Scan type", SCAN_TYPES.find(t => t.id === form.scanType)?.label],
-              ["Tools", form.tools.join(", ")],
-              ["Intensity", form.intensity],
-              ["Est. time", EST[form.scanType]],
-            ].map(([k, v]) => (
-              <tr key={k}>
-                <td style={{ padding: "8px 12px", background: "var(--bg3)", color: "var(--text2)", fontSize: 12, borderBottom: "1px solid var(--border)", width: 120 }}>{k}</td>
-                <td style={{ padding: "8px 12px", borderBottom: "1px solid var(--border)" }}>{v}</td>
-              </tr>
-            ))}
+            <tbody>
+              {[
+                ["Project", form.projectName],
+                ["Target", form.targets.join(", ")],
+                ["Scan type", SCAN_TYPES.find(t => t.id === form.scanType)?.label],
+                isAgentic ? ["AI Provider", `${aiProvider?.provider || "ollama"}${aiProvider?.model ? " · " + aiProvider.model : ""}`] : ["Tools", form.tools.join(", ")],
+                !isAgentic ? ["Intensity", form.intensity] : null,
+                ["Est. time", EST[form.scanType]],
+              ].filter(Boolean).map(([k, v]) => (
+                <tr key={k}>
+                  <td style={{ padding: "8px 12px", background: "var(--bg3)", color: "var(--text2)", fontSize: 12, borderBottom: "1px solid var(--border)", width: 120 }}>{k}</td>
+                  <td style={{ padding: "8px 12px", borderBottom: "1px solid var(--border)" }}>{v}</td>
+                </tr>
+              ))}
+            </tbody>
           </table>
+
+          {/* Command preview — แสดง command/options ที่จะใช้จริงก่อนเริ่ม (manual only) */}
+          {!isAgentic && (
+            <div style={{ marginBottom: 16 }}>
+              <div style={{ fontSize: 12, fontWeight: 500, color: "var(--text2)", marginBottom: 6, textTransform: "uppercase", letterSpacing: "0.04em" }}>
+                Command preview
+              </div>
+              <div style={{ background: "#010409", border: "1px solid var(--border)", borderRadius: 6, padding: "10px 14px", fontFamily: "monospace", fontSize: 12, color: "#7ee787", lineHeight: 1.8, overflowX: "auto" }}>
+                {form.tools.length === 0 && <span style={{ color: "var(--text2)" }}>ยังไม่ได้เลือก tool</span>}
+                {form.tools.map(tool => {
+                  const preview = buildFlagPreview(toolSpec[tool], form.params[tool]);
+                  const tgt = form.targets[0] || "<target>";
+                  return (
+                    <div key={tool}>
+                      <span style={{ color: "#f5c842" }}>{tool}</span> {preview ? preview + " " : ""}{tgt}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+          {isAgentic && (
+            <div style={{ marginBottom: 16, fontSize: 12, color: "var(--text2)", lineHeight: 1.6, display: "flex", gap: 8, alignItems: "flex-start" }}>
+              <Bot size={14} color="#7db8f0" style={{ marginTop: 1, flexShrink: 0 }} />
+              <span>tool และ parameter จะถูกเลือกโดย AI ({aiProvider?.provider || "ollama"}) ตอนเริ่ม scan — ดูรายละเอียดที่หน้า scan</span>
+            </div>
+          )}
+
           {error && <div style={{ background: "#3d1a1a", border: "1px solid #6b2020", borderRadius: 6, padding: "10px 14px", marginBottom: 12, fontSize: 13, color: "#e24b4a" }}>{error}</div>}
           <div style={{ display: "flex", justifyContent: "space-between" }}>
             <button className="btn btn-ghost" onClick={() => setStep(3)}><ChevronLeft size={14} /> ย้อนกลับ</button>
@@ -285,6 +387,69 @@ function NewScanContent() {
             </button>
           </div>
         </div>
+      )}
+    </div>
+  );
+}
+
+// panel ตั้งค่า parameter ของ 1 tool
+function ToolParamPanel({ tool, spec, values, onChange }) {
+  const [open, setOpen] = useState(false);
+  const count = Object.keys(values || {}).length;
+  if (!spec || spec.length === 0) return null;
+
+  return (
+    <div style={{ border: "1px solid var(--border)", borderRadius: 6, marginBottom: 6, background: "var(--bg3)" }}>
+      <div
+        onClick={() => setOpen(o => !o)}
+        style={{ display: "flex", alignItems: "center", gap: 8, padding: "9px 12px", cursor: "pointer" }}
+      >
+        <span style={{ fontFamily: "monospace", fontSize: 13, color: "#7db8f0" }}>{tool}</span>
+        {count > 0 && (
+          <span style={{ fontSize: 11, background: "var(--brand-dim)", color: "#7db8f0", padding: "1px 7px", borderRadius: 999 }}>{count} ตั้งค่า</span>
+        )}
+        <span style={{ marginLeft: "auto", color: "var(--text2)", fontSize: 13 }}>{open ? "▲" : "▼"}</span>
+      </div>
+      {open && (
+        <div style={{ padding: "4px 12px 12px", display: "flex", flexDirection: "column", gap: 10, borderTop: "1px solid var(--border)" }}>
+          {spec.map(p => (
+            <ParamField key={p.name} p={p} value={values?.[p.name]} onChange={(v) => onChange(p.name, v)} />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// input ต่อ 1 parameter — bool=checkbox, enum=select, value=text
+function ParamField({ p, value, onChange }) {
+  const label = (
+    <div style={{ fontSize: 12.5, fontWeight: 500, fontFamily: "monospace", color: "var(--text)" }}>
+      {p.name}
+      {p.required && <span style={{ color: "#e24b4a", marginLeft: 4 }}>*</span>}
+    </div>
+  );
+  const desc = <div style={{ fontSize: 11, color: "var(--text2)", lineHeight: 1.5, marginTop: 2 }}>{p.description}</div>;
+
+  if (p.type === "bool") {
+    return (
+      <label style={{ display: "flex", alignItems: "flex-start", gap: 8, cursor: "pointer" }}>
+        <input type="checkbox" checked={value === true} onChange={e => onChange(e.target.checked)} style={{ width: 15, height: 15, marginTop: 2 }} />
+        <div>{label}{desc}</div>
+      </label>
+    );
+  }
+
+  return (
+    <div>
+      {label}{desc}
+      {p.type === "enum" ? (
+        <select value={value ?? ""} onChange={e => onChange(e.target.value)} style={{ width: "100%", marginTop: 5 }}>
+          <option value="">— ไม่ใช้ —</option>
+          {p.choices?.map(c => <option key={c} value={c}>{c}</option>)}
+        </select>
+      ) : (
+        <input value={value ?? ""} onChange={e => onChange(e.target.value)} placeholder={p.placeholder || ""} style={{ marginTop: 5 }} />
       )}
     </div>
   );

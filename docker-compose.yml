@@ -1,5 +1,3 @@
-version: "3.9"
-
 services:
   ollama:
     image: ollama/ollama:latest
@@ -18,7 +16,29 @@ services:
       timeout: 5s
       retries: 10
       start_period: 30s
-
+  localAI:
+    image: localai/localai:sha-869b30d-gpu-intel
+    container_name: pentestai-localai
+    ports:
+      - "8089:8080"
+    volumes:
+      - C:/localai/models:/models
+      - C:/localai/backends/llama-cpp-cpu:/backends/llama-cpp
+    devices:
+      - /dev/dri:/dev/dri
+    privileged: true
+    environment:
+      - MODELS_PATH=/models
+      - THREADS=4
+      # - DISABLE_GALLERY_ENDPOINT=true
+      - GALLERY_INSECURE_SKIP_VERIFY=true
+    restart: unless-stopped
+    # ต้องอยู่บน pentestai-net ด้วย ไม่งั้น backend/mcp เรียกไม่ถึง (เดิมลืมใส่)
+    networks:
+      pentestai-net:
+        aliases:
+          - localai
+          - pentestai-localai
   postgres:
     image: postgres:16-alpine
     container_name: pentestai-db
@@ -92,7 +112,13 @@ services:
     container_name: pentestai-mcp-python
     environment:
       OLLAMA_URL: http://ollama:11434
-      OLLAMA_MODEL: qwen2.5:3b
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen2.5:3b}
+      LOCALAI_URL: ${LOCALAI_URL:-http://pentestai-localai:8080}
+      LOCALAI_MODEL: ${LOCALAI_MODEL:-gemma-3-1b}
+      ANTHROPIC_BASE_URL: ${ANTHROPIC_BASE_URL:-https://api.anthropic.com/v1/}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      CLAUDE_MODEL: ${CLAUDE_MODEL:-claude-sonnet-5}
+      AI_PROVIDER: ${AI_PROVIDER:-ollama}
       BRIDGE_SELF_URL: http://localhost:8088
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
@@ -131,7 +157,11 @@ services:
       DATABASE_URL: postgresql://pentestai:${DB_PASSWORD:-pentestai_secret}@postgres:5432/pentestai
       REDIS_URL: redis://:${REDIS_PASSWORD:-redis_secret}@redis:6379
       OLLAMA_URL: http://ollama:11434
-      OLLAMA_MODEL: qwen2.5:3b
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen2.5:3b}
+      LOCALAI_MODEL: ${LOCALAI_MODEL:-gemma-3-1b}
+      CLAUDE_MODEL: ${CLAUDE_MODEL:-claude-sonnet-5}
+      # provider เริ่มต้นเมื่อยังไม่เคยตั้งค่าใน Settings
+      AI_PROVIDER: ${AI_PROVIDER:-ollama}
       MCP_PYTHON_URL: http://mcp-python:8088
       PORT: 4000
     ports:

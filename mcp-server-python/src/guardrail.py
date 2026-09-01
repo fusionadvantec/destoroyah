@@ -51,9 +51,12 @@ class TargetGuardrail:
         if session.is_expired():
             return False, f"Scan session {scan_id} หมดอายุแล้ว (เกิน {session.ttl_seconds}s)"
 
+        # เทียบแบบ normalized ทั้งสองฝั่ง — allowed_targets ถูก normalize ตอน register แล้ว
+        # (ตัด http:// / :port / path ออก) จึงต้อง normalize target ขาเข้าด้วยให้ host ตรงกัน
+        # เช่น 'http://scanme.nmap.org' -> 'scanme.nmap.org' ตรงกับ allowlist
+        # หมายเหตุ: ยังเป็น exact host match — AI เปลี่ยน/เพิ่ม host เองไม่ได้ (guardrail ไม่อ่อนลง)
         normalized = self._normalize(target)
 
-        # เช็คตรงตัว หรือ subdomain/IP ที่อยู่ใน CIDR range ที่อนุญาต
         for allowed in session.allowed_targets:
             if self._target_matches(normalized, allowed):
                 return True, "ok"
@@ -61,7 +64,6 @@ class TargetGuardrail:
         return False, (
             f"Target '{target}' ไม่อยู่ใน allowlist ของ scan นี้ "
             f"(อนุญาตเฉพาะ: {', '.join(session.allowed_targets)}). "
-            f"ส่ง target เป็น host เดียวแบบเปล่าๆ เท่านั้น ห้ามมี http:// ห้ามมี :port ห้ามมีเว้นวรรค/หลาย target"
         )
 
     def _normalize(self, target: str) -> str:
@@ -90,25 +92,26 @@ class TargetGuardrail:
         return host
 
     def _target_matches(self, target: str, allowed: str) -> bool:
-        # ตรงตัวเป๊ะ
+        # exact host match เท่านั้น (ทั้งสองฝั่ง normalize มาแล้ว)
+        # CIDR / wildcard ปิดไว้โดยตั้งใจ — ให้เข้มที่สุด: host ต้องตรง allowlist เป๊ะ
         if target == allowed:
             return True
 
-        # ลอง match แบบ CIDR (เช่น allowed = "10.0.0.0/24")
-        try:
-            if "/" in allowed:
-                network = ipaddress.ip_network(allowed, strict=False)
-                ip = ipaddress.ip_address(target)
-                if ip in network:
-                    return True
-        except ValueError:
-            pass
+        # # ลอง match แบบ CIDR (เช่น allowed = "10.0.0.0/24")
+        # try:
+        #     if "/" in allowed:
+        #         network = ipaddress.ip_network(allowed, strict=False)
+        #         ip = ipaddress.ip_address(target)
+        #         if ip in network:
+        #             return True
+        # except ValueError:
+        #     pass
 
         # ลอง match wildcard domain (เช่น allowed = "*.example.com")
-        if allowed.startswith("*."):
-            domain_suffix = allowed[1:]  # ".example.com"
-            if target.endswith(domain_suffix) or target == allowed[2:]:
-                return True
+        # if allowed.startswith("*."):
+        #     domain_suffix = allowed[1:]  # ".example.com"
+        #     if target.endswith(domain_suffix) or target == allowed[2:]:
+        #         return True
 
         return False
 

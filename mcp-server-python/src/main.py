@@ -11,26 +11,34 @@ from fastapi import FastAPI, BackgroundTasks
 from pydantic import BaseModel
 
 from http_bridge import app as bridge_app  # นำ routes ของ http_bridge มาต่อ
-from ollama_agent import OllamaAgent
+from ollama_agent import AIAgent
 from guardrail import guardrail
+import providers
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("main")
 
-OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://ollama:11434")
-OLLAMA_MODEL = os.environ.get("OLLAMA_MODEL", "qwen2.5:3b")
 BRIDGE_SELF_URL = os.environ.get("BRIDGE_SELF_URL", "http://localhost:8088")
 
 app = bridge_app  # ใช้ FastAPI instance เดียวกัน เพิ่ม route ต่อ
-app.title = "DESTOROTAH MCP — HTTP Bridge + Agent"
+app.title = "DESTOROYAH MCP — HTTP Bridge + Agent"
 
-agent = OllamaAgent(ollama_url=OLLAMA_URL, model=OLLAMA_MODEL, bridge_url=BRIDGE_SELF_URL)
+# agent เป็น stateless w.r.t. provider — provider/model ถูกส่งต่อ run_scan ในแต่ละ scan
+agent = AIAgent(bridge_url=BRIDGE_SELF_URL)
+
+
+@app.get("/providers")
+async def get_providers():
+    """คืนรายการ AI provider + model ที่ใช้ได้ ให้หน้า Settings เลือก"""
+    return {"providers": providers.providers_info(), "default": providers.DEFAULT_PROVIDER}
 
 
 class AgentRunRequest(BaseModel):
     scan_id: str
     targets: list[str]
     objective: str = "หาช่องโหว่ความปลอดภัยทั้งหมดบน target ที่กำหนด"
+    provider: str | None = None
+    model: str | None = None
 
 
 # in-memory job tracking — production ควรใช้ Redis
@@ -48,7 +56,10 @@ async def agent_run(req: AgentRunRequest, background_tasks: BackgroundTasks):
 
     def _run():
         try:
-            result = agent.run_scan(req.scan_id, req.targets, req.objective)
+            result = agent.run_scan(
+                req.scan_id, req.targets, req.objective,
+                provider=req.provider, model=req.model,
+            )
             _agent_jobs[req.scan_id] = {"status": "done", "result": result}
         except Exception as e:
             logger.exception("agent run failed")

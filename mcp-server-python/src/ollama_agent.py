@@ -1,58 +1,51 @@
 # src/ollama_agent.py
 """
-Ollama Agentic Loop — AI ตัดสินใจเองว่าจะเรียก tool ไหน ลำดับไหน
+AI Agent (Plan-then-Execute) — AI เลือกชุด tools + parameters ตั้งแต่แรก แล้วสรุปผลทีเดียว
+รองรับหลาย provider (Ollama / LocalAI / Claude) ผ่าน providers.py — ไม่ hard-code ตัวเดียว
 ใช้ HTTP Bridge (http_bridge.py) เป็นช่องทางเรียก tools — guardrail เดียวกับ Claude Desktop
 
-Flow:
+Flow (3 เฟส ไม่มี feedback loop):
   1. user สร้าง scan → register_scan (target ถูกล็อกไว้)
-  2. ส่ง system prompt + tool schema ให้ Ollama
-  3. Ollama ตอบกลับมาว่าจะเรียก tool ไหน (function calling)
-  4. เรียก HTTP Bridge → ผ่าน guardrail → รันจริงใน Kali
-  5. ส่งผลกลับให้ Ollama อ่านต่อ → วนซ้ำจนกว่า Ollama จะบอกว่า "เสร็จแล้ว"
+  2. PLAN    — ถาม AI ครั้งเดียวว่าจะใช้ tool อะไรบ้าง + parameter อะไรบ้าง (เลือกล่วงหน้า)
+  3. EXECUTE — รัน register_scan + ทุก tool ที่วางแผนไว้ ผ่าน HTTP Bridge → guardrail → Kali
+  4. SUMMARY — ป้อนผลทั้งหมดกลับให้ AI สรุปทีเดียว
 
-หมายเหตุ: qwen2.5:3b รองรับ function calling ระดับพื้นฐาน
-ถ้าในอนาคตเปลี่ยนเป็น Claude — ใช้ mcp_server.py ผ่าน stdio แทนไฟล์นี้ได้เลย
-เพราะ guardrail.py และ kali_executor.py เป็น core เดียวกัน
+เหตุผลที่เลือกแบบ plan-then-execute แทน agentic loop:
+  - AI เลือกแค่ "ชื่อ tool + parameter" ส่วน target/scan_id ถูกล็อกไว้เสมอ (ปลอดภัยต่อ guardrail)
+  - ไม่ต้องพึ่ง function-calling หลายรอบซึ่งโมเดลเล็ก (qwen2.5:3b, gemma-3-1b) ทำได้ไม่เสถียร
+  - จำนวน AI call คงที่ (plan 1 + summary 1) คาดเดาเวลา/นับ token ได้ง่ายกว่า loop
+
+parameter ที่ AI เลือกได้จำกัดอยู่ใน tool_params.TOOL_PARAMS เท่านั้น และถูก validate
+ที่ฝั่ง bridge (/call_tool) อีกชั้น — AI สร้าง flag มั่วๆ ไม่ได้
 """
 import json
 import logging
+
 import httpx
-from openai import OpenAI
+
+import providers
+from tool_params import get_tool_params
 
 logging.basicConfig(level=logging.INFO)
-logger = logging.getLogger("ollama-agent")
+logger = logging.getLogger("ai-agent")
 
-BRIDGE_URL = "http://localhost:8088"  # http_bridge.py ตอน standalone, หรือ http://mcp-bridge:8088 ใน docker
-MAX_ITERATIONS = 8  # กัน infinite loop
+BRIDGE_URL = "http://localhost:8088"
+MAX_TOOLS = 6  # จำกัดจำนวน tool ต่อ scan — กัน AI เลือกเยอะเกินจนรันนาน
 
 
-class OllamaAgent:
-    def __init__(self, ollama_url: str, model: str, bridge_url: str = BRIDGE_URL):
-        self.client = OpenAI(base_url=f"{ollama_url}/v1", api_key="ollama")
-        self.model = model
+class AIAgent:
+    def __init__(self, bridge_url: str = BRIDGE_URL):
         self.bridge_url = bridge_url
-        # timeout เผื่อ tool ที่รันนาน (nikto/gobuster/sqlmap) — ให้มากกว่า hard-cap
-        # ใน run_tool.sh (NET_TIMEOUT) เพื่อให้ tool ตัดจบเองก่อน httpx จะ timeout
+        # timeout เผื่อ tool ที่รันนาน (nikto/gobuster/sqlmap)
         self.http = httpx.Client(base_url=bridge_url, timeout=httpx.Timeout(600.0, connect=10.0))
 
+    # ─── tool schema จาก bridge ──────────────────────────────
     def _get_tool_schemas(self) -> list[dict]:
-        """ดึง tool definitions จาก HTTP Bridge แปลงเป็น OpenAI function format"""
         resp = self.http.get("/tools")
-        tools = resp.json()["tools"]
-        return [
-            {
-                "type": "function",
-                "function": {
-                    "name": t["name"],
-                    "description": t["description"],
-                    "parameters": t["inputSchema"],
-                },
-            }
-            for t in tools
-        ]
+        return resp.json()["tools"]
 
     def _execute_tool_call(self, tool_name: str, arguments: dict) -> dict:
-        """เรียก tool ผ่าน HTTP Bridge — guardrail ทำงานที่นี่"""
+        """เรียก tool ผ่าน HTTP Bridge — guardrail + parameter validation ทำงานที่นี่"""
         logger.info(f"[agent] calling tool: {tool_name} | args: {arguments}")
 
         if tool_name == "register_scan":
@@ -64,7 +57,6 @@ class OllamaAgent:
             resp.raise_for_status()
             return resp.json()
         except httpx.HTTPStatusError as e:
-            # guardrail บล็อก หรือ error อื่นๆ — ส่งกลับให้ AI รู้ จะได้ไม่ลองซ้ำ
             try:
                 detail = e.response.json()
             except Exception:
@@ -72,132 +64,235 @@ class OllamaAgent:
             logger.warning(f"[agent] tool call failed: {detail}")
             return {"error": True, **detail}
         except httpx.TimeoutException:
-            # tool ใช้เวลานานเกิน timeout — อย่าให้ crash ทั้ง loop
-            # ส่งกลับเป็น error dict ให้ AI ข้ามไป tool อื่นหรือสรุปแทน
             logger.warning(f"[agent] tool call timed out: {tool_name}")
-            return {
-                "error": True,
-                "timeout": True,
-                "message": f"'{tool_name}' timed out and was aborted. "
-                           "Pick a DIFFERENT tool or write the final summary.",
-            }
+            return {"error": True, "timeout": True,
+                    "message": f"'{tool_name}' timed out and was aborted."}
         except httpx.HTTPError as e:
-            # network/connection error อื่นๆ — กันไม่ให้ loop ตายเช่นกัน
             logger.warning(f"[agent] tool call error: {e}")
             return {"error": True, "message": str(e)}
 
-    def run_scan(self, scan_id: str, targets: list[str], objective: str) -> dict:
+    # ─── PLAN phase ──────────────────────────────────────────
+    def _plan(self, client, model: str, tool_catalog: str, valid_names: set[str],
+              targets: list[str], objective: str) -> tuple[list[dict], dict]:
         """
-        เริ่ม agentic loop ให้ AI ตัดสินใจเอง
+        ถาม AI ครั้งเดียวว่าจะใช้ tool อะไร + parameter อะไรบ้าง
 
-        scan_id: ID ของ scan session
-        targets: target ที่ user อนุญาต (ล็อกด้วย guardrail)
-        objective: คำสั่งภาษาธรรมชาติ เช่น "หา vulnerabilities ทั้งหมดบน target นี้"
+        คืน (plan, usage):
+          plan  = [{"name": "nmap", "params": {"-sV": true, "-p": "80,443"}}, ...]
+          usage = token usage ของ call นี้ (อาจว่างถ้า provider ไม่คืน)
+        AI เลือกได้แค่ tool name + parameter ที่ระบุใน catalog — target/scan_id ล็อกไว้
         """
-        tools = self._get_tool_schemas()
+        system_prompt = f"""You are a penetration testing planner. Given a locked target and an
+objective, decide the COMPLETE set of tools to run AND which parameters to use for each.
+You choose everything UP FRONT and will NOT see intermediate results.
 
-        # สร้างรายการ tool แบบ dynamic จาก registry — เพิ่ม/ลบ tool แล้วไม่ต้องแก้ prompt
-        # register_scan ถูกแยกออกเพราะเป็นขั้นตอนบังคับ ไม่ใช่ tool ให้ AI เลือก
-        tool_catalog = "\n        ".join(
-            f"- {t['function']['name']}: {t['function']['description']}"
-            for t in tools
-            if t["function"]["name"] != "register_scan"
+AVAILABLE TOOLS AND THEIR SUPPORTED PARAMETERS:
+{tool_catalog}
+
+RULES:
+1. Return ONLY valid JSON, exactly:
+   {{"tools": [{{"name": "tool_name", "params": {{"<param>": <value>}}}}, ...]}}
+2. "params" is optional per tool. Omit it, or use {{}}, to run the tool with defaults.
+3. Only use parameter names listed for that tool above. Boolean params take true/false.
+   Value/enum params take a string. Do NOT invent parameters or flags.
+4. Order tools logically: reconnaissance first (e.g. nmap), then specialized tools.
+5. Use each tool at most once. Do NOT include register_scan.
+6. Pick the MINIMUM set needed for the objective.
+7. Do NOT choose the target — it is already fixed by the user.
+
+Objective: {objective}
+Target (fixed): {', '.join(targets)}"""
+
+        resp = client.chat.completions.create(
+            model=model,
+            messages=[
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": "Return the JSON tool plan now."},
+            ],
+            temperature=0.1,
+        )
+        content = (resp.choices[0].message.content or "").strip()
+        usage = providers.usage_to_dict(getattr(resp, "usage", None))
+        logger.info(f"[agent] plan raw response: {content[:500]}")
+
+        plan = self._parse_plan(content, valid_names)
+
+        # ตอบไม่เป็น JSON ที่ใช้ได้เลย — fallback recon ด้วย nmap อย่างเดียว
+        if not plan:
+            fallback = "nmap" if "nmap" in valid_names else next(iter(valid_names), None)
+            logger.warning(f"[agent] plan empty/unparseable — fallback to: {fallback}")
+            plan = [{"name": fallback, "params": {}}] if fallback else []
+
+        # dedup รักษาลำดับ + cap จำนวน tool
+        seen: set[str] = set()
+        ordered = [t for t in plan if not (t["name"] in seen or seen.add(t["name"]))]
+        return ordered[:MAX_TOOLS], usage
+
+    @staticmethod
+    def _parse_plan(content: str, valid_names: set[str]) -> list[dict]:
+        """แกะ list ของ {name, params} จาก response — รองรับ JSON ที่ห่อด้วยข้อความ"""
+        obj = None
+        try:
+            obj = json.loads(content)
+        except json.JSONDecodeError:
+            start, end = content.find("{"), content.rfind("}")
+            if start != -1 and end > start:
+                try:
+                    obj = json.loads(content[start:end + 1])
+                except json.JSONDecodeError:
+                    obj = None
+
+        items = []
+        if isinstance(obj, dict):
+            items = obj.get("tools", [])
+        elif isinstance(obj, list):
+            items = obj
+
+        out: list[dict] = []
+        for it in items:
+            # รองรับทั้งรูปแบบใหม่ {"name","params"} และเก่า "tool_name"
+            if isinstance(it, str):
+                name, params = it.strip(), {}
+            elif isinstance(it, dict):
+                name = str(it.get("name", "")).strip()
+                params = it.get("params") if isinstance(it.get("params"), dict) else {}
+            else:
+                continue
+            if name in valid_names:
+                out.append({"name": name, "params": params})
+        return out
+
+    # ─── SUMMARY phase ───────────────────────────────────────
+    def _summarize(self, client, model: str, targets: list[str], objective: str,
+                   tool_call_log: list[dict]) -> tuple[str, dict]:
+        sections = []
+        for tc in tool_call_log:
+            res = tc.get("result") or {}
+            raw = res.get("raw_output")
+            body = raw if isinstance(raw, str) else json.dumps(res, ensure_ascii=False)
+            sections.append(f"### {tc['tool']} (target: {tc['args'].get('target', '')})\n{body[:2000]}")
+        results_text = "\n\n".join(sections) if sections else "(no tools were executed)"
+
+        system_prompt = """You are a penetration testing analyst. Summarize the scan results below.
+The summary MUST cover:
+- Which tools were executed and against which target.
+- The important findings from each tool (open ports, services, vulnerabilities, endpoints, etc.).
+- Whether the scan objective was achieved.
+- Recommended next steps, if any.
+Be concise and factual. Base the summary ONLY on the provided tool output — do not invent findings."""
+
+        user_prompt = (
+            f"Objective: {objective}\n"
+            f"Target: {', '.join(targets)}\n\n"
+            f"Tool results:\n{results_text}"
         )
 
-        system_prompt = f"""You are a penetration testing agent. Decide which tools to run to
-        achieve the objective, based on the target and the results of previous tools.
+        resp = client.chat.completions.create(
+            model=model,
+            messages=[
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+            temperature=0.2,
+        )
+        usage = providers.usage_to_dict(getattr(resp, "usage", None))
+        return (resp.choices[0].message.content or ""), usage
 
-        AVAILABLE TOOLS (choose the most appropriate for each step):
-        {tool_catalog}
+    # ─── main entry ──────────────────────────────────────────
+    def run_scan(self, scan_id: str, targets: list[str], objective: str,
+                 provider: str | None = None, model: str | None = None) -> dict:
+        """
+        เริ่ม scan แบบ plan-then-execute โดยใช้ provider/model ที่เลือกจาก Settings
 
-        MANDATORY RULES:
-        1. Call register_scan FIRST with scan_id="{scan_id}" and targets={targets}.
-        2. After register_scan, you MUST run at least one reconnaissance tool (e.g. nmap) —
-           do NOT stop after register_scan.
-        3. Use the results of earlier tools to choose the next tool
-           (for example, only run web tools if web ports such as 80/443 are open).
-        4. scan_id MUST be "{scan_id}" in every tool call.
-        5. target MUST be from this list only: {', '.join(targets)}.
-        6. NEVER call a tool you have already run on the same target — the result
-           is already in the conversation. Pick a DIFFERENT tool, or if every useful
-           tool has run, STOP calling tools and write the final summary.
-        7. Keep calling tools until the objective is met, then write a final summary.
+        คืน dict รวม final_message, tool_calls, planned, usage (token), provider info
+        """
+        client, cfg = providers.build_client(provider, model)
+        model_name = cfg["model"]
+        logger.info(f"[agent] provider={cfg['provider']} model={model_name}")
 
-        Objective: {objective}
-        Current targets: {', '.join(targets)}
-        Start NOW by calling register_scan."""
-        messages = [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": f"เริ่ม scan target: {', '.join(targets)}"},
-        ]
-
-        tool_call_log = []
-        executed: set[tuple[str, str]] = set()  # (tool, target) ที่รันไปแล้ว — กันรันซ้ำ
-
-        for iteration in range(MAX_ITERATIONS):
-            logger.info(f"[agent] iteration {iteration + 1}/{MAX_ITERATIONS}")
-
-            response = self.client.chat.completions.create(
-                model=self.model,
-                messages=messages,
-                tools=tools,
-                temperature=0.1,
-            )
-
-            msg = response.choices[0].message
-            messages.append({"role": "assistant", "content": msg.content or "", "tool_calls": msg.tool_calls})
-
-            # ── AI ไม่เรียก tool แล้ว = จบ loop ──────────────
-            if not msg.tool_calls:
-                logger.info("[agent] AI finished — no more tool calls")
-                return {
-                    "status": "completed",
-                    "final_message": msg.content,
-                    "tool_calls": tool_call_log,
-                    "iterations": iteration + 1,
-                }
-
-            # ── AI เรียก tool — execute แล้วป้อนผลกลับ ───────
-            for tc in msg.tool_calls:
-                fn_name = tc.function.name
-                try:
-                    fn_args = json.loads(tc.function.arguments)
-                except json.JSONDecodeError:
-                    fn_args = {}
-
-                # บังคับ scan_id ให้ตรงเสมอ — กัน AI ใส่ scan_id ผิด
-                fn_args["scan_id"] = scan_id
-
-                # กัน AI สั่ง tool ซ้ำ target เดิม — ไม่ต้องรันจริง (เปลืองเวลา nmap/nikto)
-                # ป้อนผลกลับไปบอกว่ารันแล้ว ให้ AI เลือก tool อื่นหรือสรุป
-                dedup_key = (fn_name, fn_args.get("target", ""))
-                if fn_name != "register_scan" and dedup_key in executed:
-                    logger.info(f"[agent] skip duplicate tool call: {dedup_key}")
-                    messages.append({
-                        "role": "tool",
-                        "tool_call_id": tc.id,
-                        "content": json.dumps({
-                            "skipped": True,
-                            "reason": f"'{fn_name}' already ran on '{dedup_key[1]}'. "
-                                      "Its result is already above. Pick a DIFFERENT tool "
-                                      "or write the final summary now.",
-                        }, ensure_ascii=False),
-                    })
-                    continue
-
-                result = self._execute_tool_call(fn_name, fn_args)
-                executed.add(dedup_key)
-                tool_call_log.append({"tool": fn_name, "args": fn_args, "result": result})
-
-                messages.append({
-                    "role": "tool",
-                    "tool_call_id": tc.id,
-                    "content": json.dumps(result, ensure_ascii=False)[:3000],
-                })
-
-        logger.warning(f"[agent] reached MAX_ITERATIONS ({MAX_ITERATIONS}) without completion")
-        return {
-            "status": "max_iterations_reached",
-            "tool_calls": tool_call_log,
-            "iterations": MAX_ITERATIONS,
+        schemas = self._get_tool_schemas()
+        valid_names = {
+            t["name"] for t in schemas if t["name"] != "register_scan"
         }
+
+        # catalog รวม description + parameter ที่รองรับ ให้ AI เลือกได้ถูก
+        tool_catalog = self._build_catalog(schemas, valid_names)
+
+        # ── PLAN ──────────────────────────────────────────────
+        plan, plan_usage = self._plan(client, model_name, tool_catalog, valid_names, targets, objective)
+        logger.info(f"[agent] plan: {plan}")
+
+        # target ถูกล็อกที่ตัวแรกเสมอ — AI เลือกไม่ได้
+        target = targets[0]
+
+        # ── EXECUTE ───────────────────────────────────────────
+        tool_call_log: list[dict] = []
+        reg_args = {"scan_id": scan_id, "targets": targets}
+        reg_result = self._execute_tool_call("register_scan", reg_args)
+        tool_call_log.append({"tool": "register_scan", "args": reg_args, "result": reg_result})
+
+        for item in plan:
+            fn_name = item["name"]
+            # บังคับ scan_id + target เสมอ — AI กำหนดไม่ได้ ; params มาจาก AI แต่ validate ที่ bridge
+            fn_args = {"scan_id": scan_id, "target": target, "params": item.get("params", {})}
+            result = self._execute_tool_call(fn_name, fn_args)
+            tool_call_log.append({
+                "tool": fn_name,
+                "args": fn_args,
+                "params": item.get("params", {}),
+                # applied_flags มาจาก bridge หลัง validate (อาจตัด param ที่ผิดออก)
+                "applied_flags": result.get("flags", "") if isinstance(result, dict) else "",
+                "result": result,
+            })
+
+        # ── SUMMARY ───────────────────────────────────────────
+        scan_results = [tc for tc in tool_call_log if tc["tool"] != "register_scan"]
+        final_message, sum_usage = self._summarize(client, model_name, targets, objective, scan_results)
+        logger.info("[agent] scan completed — summary generated")
+
+        usage = _merge_usage(plan_usage, sum_usage)
+
+        return {
+            "status": "completed",
+            "final_message": final_message,
+            "tool_calls": tool_call_log,
+            "planned_tools": [t["name"] for t in plan],
+            "provider": cfg["provider"],
+            "provider_label": cfg["label"],
+            "model": model_name,
+            "usage": usage,
+        }
+
+    @staticmethod
+    def _build_catalog(schemas: list[dict], valid_names: set[str]) -> str:
+        """ประกอบ catalog: ชื่อ tool + คำอธิบาย + parameter ที่รองรับ"""
+        lines = []
+        for t in schemas:
+            name = t["name"]
+            if name not in valid_names:
+                continue
+            lines.append(f"- {name}: {t['description']}")
+            for p in get_tool_params(name):
+                bits = [f"    * {p['name']} ({p['type']}): {p.get('description', '')}"]
+                if p.get("choices"):
+                    bits.append(f" choices={p['choices']}")
+                lines.append("".join(bits))
+        return "\n".join(lines)
+
+
+# backward-compat alias — ชื่อเดิมที่ import ใน main.py เดิม
+OllamaAgent = AIAgent
+
+
+def _merge_usage(*usages: dict) -> dict:
+    """รวม token usage หลาย call เข้าด้วยกัน — key ที่เป็น None จะถูกข้าม"""
+    keys = ("prompt_tokens", "completion_tokens", "total_tokens")
+    merged: dict = {}
+    for u in usages:
+        if not u:
+            continue
+        for k in keys:
+            v = u.get(k)
+            if isinstance(v, int):
+                merged[k] = merged.get(k, 0) + v
+    return merged

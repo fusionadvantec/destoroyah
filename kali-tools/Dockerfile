@@ -18,13 +18,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
 
-RUN wget -O /tmp/subfinder.zip \
-    https://github.com/projectdiscovery/subfinder/releases/latest/download/subfinder_2.15.0_linux_amd64.zip \
-    && unzip /tmp/subfinder.zip -d /tmp/subfinder \
-    && mv /tmp/subfinder/subfinder /usr/local/bin/subfinder \
-    && chmod +x /usr/local/bin/subfinder \
-    && rm -rf /tmp/subfinder /tmp/subfinder.zip \
-    && subfinder -version
+# RUN wget -O /tmp/subfinder.zip \
+#     https://github.com/projectdiscovery/subfinder/releases/latest/download/subfinder_2.15.0_linux_amd64.zip \
+#     unzip /tmp/subfinder.zip -d /tmp/subfinder \
+#     && mv /tmp/subfinder/subfinder /usr/local/bin/subfinder \
+#     && chmod +x /usr/local/bin/subfinder \
+#     && rm -rf /tmp/subfinder /tmp/subfinder.zip \
+#     && subfinder -version
 # wordlist เล็กๆ ที่มาพร้อม dirb (ไม่ต้อง download เพิ่ม)
 # อยู่ที่ /usr/share/dirb/wordlists/common.txt
 

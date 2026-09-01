@@ -4,7 +4,7 @@ import { useParams } from "next/navigation";
 import { api } from "../../../lib/api";
 import { useScanSocket } from "../../../lib/useScanSocket";
 import Link from "next/link";
-import { FileText } from "lucide-react";
+import { FileText, Cpu, Bot } from "lucide-react";
 
 function ScanDetailContent() {
   const { id } = useParams();
@@ -55,6 +55,20 @@ function ScanDetailContent() {
   const isRunning = scan.status === "running" || scan.status === "analyzing";
   const activeTool = events.filter(e => e.event === "tool_start").slice(-1)[0]?.tool;
   const doneTools = events.filter(e => e.event === "tool_done").map(e => e.tool);
+  const isAgentic = scan.scan_type === "agentic";
+
+  // ข้อมูล AI — จาก DB (scan.*) เสริมด้วย event realtime ระหว่างรัน
+  const liveInfo = events.filter(e => e.event === "ai_info").slice(-1)[0];
+  const liveUsage = events.filter(e => e.event === "ai_usage").slice(-1)[0];
+  const aiProvider = scan.ai_provider || liveInfo?.provider;
+  const aiModel = scan.ai_model || liveInfo?.model;
+  const usage = {
+    prompt: scan.prompt_tokens ?? liveUsage?.usage?.prompt_tokens,
+    completion: scan.completion_tokens ?? liveUsage?.usage?.completion_tokens,
+    total: scan.total_tokens ?? liveUsage?.usage?.total_tokens,
+  };
+  const fmt = (n) => (n === null || n === undefined ? null : Number(n).toLocaleString());
+  const hasUsage = usage.prompt != null || usage.completion != null || usage.total != null;
 
   return (
     <div style={{ maxWidth: 900, margin: "0 auto" }}>
@@ -112,6 +126,42 @@ function ScanDetailContent() {
         </div>
 
         <div style={{ display: "flex", flexDirection: "column", gap: "1rem" }}>
+          {/* AI info + token usage — เฉพาะ agentic scan */}
+          {isAgentic && (
+            <div className="card">
+              <div style={{ fontSize: 11, fontWeight: 500, color: "var(--text2)", textTransform: "uppercase", letterSpacing: "0.04em", marginBottom: 12, display: "flex", alignItems: "center", gap: 6 }}>
+                <Bot size={13} /> AI Scan Information
+              </div>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: "8px 24px", fontSize: 13 }}>
+                <div>
+                  <div style={{ fontSize: 11, color: "var(--text2)" }}>AI Provider</div>
+                  <div style={{ fontWeight: 500, color: "#7db8f0", display: "flex", alignItems: "center", gap: 5 }}>
+                    <Cpu size={12} /> {aiProvider || "—"}
+                  </div>
+                </div>
+                <div>
+                  <div style={{ fontSize: 11, color: "var(--text2)" }}>Model</div>
+                  <div style={{ fontWeight: 500, fontFamily: "monospace" }}>{aiModel || "—"}</div>
+                </div>
+              </div>
+
+              <div style={{ marginTop: 14, borderTop: "1px solid var(--border)", paddingTop: 12 }}>
+                <div style={{ fontSize: 11, color: "var(--text2)", marginBottom: 8 }}>Token Usage</div>
+                {hasUsage ? (
+                  <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                    <TokenStat label="Prompt" value={fmt(usage.prompt)} />
+                    <TokenStat label="Completion" value={fmt(usage.completion)} />
+                    <TokenStat label="Total" value={fmt(usage.total)} highlight />
+                  </div>
+                ) : (
+                  <div style={{ fontSize: 12.5, color: "var(--text2)" }}>
+                    Token Usage: Not available{isRunning ? " (กำลังรัน...)" : ""}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
           {/* Terminal */}
           <div className="card" style={{ padding: 0, overflow: "hidden" }}>
             <div style={{ padding: "10px 14px", borderBottom: "1px solid var(--border)", display: "flex", alignItems: "center", gap: 8 }}>
@@ -125,8 +175,19 @@ function ScanDetailContent() {
               {events.map((e, i) => (
                 <div key={i} style={{ marginBottom: 4 }}>
                   <span style={{ color: "#484f58" }}>[{new Date(e.ts).toLocaleTimeString()}] </span>
-                  {e.event === "tool_start" && <span><span style={{ color: "#378add" }}>▶ {e.tool}</span> → <span style={{ color: "#f5c842" }}>{e.target}</span></span>}
-                  {e.event === "tool_done" && <span style={{ color: "#639922" }}>✓ {e.tool} done</span>}
+                  {e.event === "tool_start" && (
+                    <span>
+                      <span style={{ color: "#378add" }}>▶ {e.tool}</span> → <span style={{ color: "#f5c842" }}>{e.target}</span>
+                      {paramsToStr(e.params) && <span style={{ color: "#a5a5f5" }}> {paramsToStr(e.params)}</span>}
+                    </span>
+                  )}
+                  {e.event === "tool_done" && (
+                    <span style={{ color: "#639922" }}>
+                      ✓ {e.tool} done
+                      {e.aiSelected && e.flags ? <span style={{ color: "#7db8f0" }}> · AI: {e.flags}</span> : (e.flags ? <span style={{ color: "var(--text2)" }}> · {e.flags}</span> : null)}
+                    </span>
+                  )}
+                  {e.event === "ai_info" && <span style={{ color: "#7db8f0" }}>◆ AI provider: {e.provider}{e.model ? " · " + e.model : ""}</span>}
                   {e.event === "status" && <span style={{ color: e.status === "done" ? "#639922" : e.status === "error" ? "#e24b4a" : "#f5c842" }}>◆ {e.status}</span>}
                 </div>
               ))}
@@ -161,6 +222,11 @@ function ScanDetailContent() {
                         {o.tool}
                       </span>
                       <span style={{ fontSize: 12, fontFamily: "monospace", color: "#f5c842" }}>{o.target}</span>
+                      {o.flags && (
+                        <span style={{ fontSize: 11, fontFamily: "monospace", color: "#a5a5f5" }} title={isAgentic ? "parameters เลือกโดย AI" : "parameters ที่ใช้"}>
+                          {isAgentic ? "AI: " : ""}{o.flags}
+                        </span>
+                      )}
                       <span style={{ marginLeft: "auto", color: "var(--text2)", fontSize: 14 }}>{isOpen ? "▲" : "▼"}</span>
                     </div>
                     {isOpen && (
@@ -181,6 +247,33 @@ function ScanDetailContent() {
             </div>
           )}
         </div>
+      </div>
+    </div>
+  );
+}
+
+// แปลง params object -> string สั้นๆ ให้แสดงใน terminal
+function paramsToStr(params) {
+  if (!params || typeof params !== "object") return "";
+  const parts = [];
+  for (const [k, v] of Object.entries(params)) {
+    if (v === true) parts.push(k);
+    else if (v === false || v === undefined || v === null || v === "") continue;
+    else parts.push(`${k}=${v}`);
+  }
+  return parts.join(" ");
+}
+
+function TokenStat({ label, value, highlight }) {
+  return (
+    <div style={{
+      flex: 1, minWidth: 90, padding: "8px 12px", borderRadius: 6,
+      background: highlight ? "var(--brand-dim)" : "var(--bg3)",
+      border: `1px solid ${highlight ? "var(--brand)" : "var(--border)"}`,
+    }}>
+      <div style={{ fontSize: 11, color: "var(--text2)" }}>{label}</div>
+      <div style={{ fontSize: 16, fontWeight: 600, fontFamily: "monospace", color: highlight ? "#7db8f0" : "var(--text)" }}>
+        {value ?? "—"}
       </div>
     </div>
   );

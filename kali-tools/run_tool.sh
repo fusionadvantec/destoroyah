@@ -40,13 +40,15 @@ if [ "$VALID" != "ok" ]; then
     exit 1
 fi
 
-# ── Parse flags ───────────────────────────────────────────
+# ── Parse flags — ใช้ character whitelist (ไม่ใช้ regex escaping) ─────────
+# charset ต้องตรงกับ kali_executor._FLAGS_ALLOWED (ครอบคลุม -p 80,443 / --level=3 / -w /path)
 FLAGS=$(echo "$ARGS" | python3 -c "
-import sys, json, re
+import sys, json
 try:
     d = json.load(sys.stdin)
     f = str(d.get('flags',''))
-    print(f if re.match(r'^[-a-zA-Z0-9. ]{0,100}$',f) else '', end='')
+    allowed = set('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 .,-_:/=')
+    print(f if len(f) <= 200 and all(c in allowed for c in f) else '', end='')
 except:
     print('', end='')
 " 2>/dev/null || echo "")
@@ -74,31 +76,39 @@ echo "[run_tool] tool=$TOOL target=$TARGET flags=${FLAGS:-default}" >&2
 NET_TIMEOUT=180
 
 # ── Run tools ─────────────────────────────────────────────
+# หมายเหตุ: $FLAGS ต้องไม่ครอบด้วย quote — ให้ shell word-split เป็น token แยก
+# ปลอดภัยเพราะ FLAGS ผ่าน whitelist มาแล้ว (ไม่มี metacharacter/ช่องว่างในค่า)
+# optional param ที่ไม่ได้เลือก → FLAGS ว่าง → รัน command แบบ default ปกติ
 case "$TOOL" in
     nmap)
+        # ถ้า user/AI ไม่ระบุ flags เลย ใช้ default recon
         FLAGS="${FLAGS:--sV --open -T3}"
         timeout ${NET_TIMEOUT}s nmap $FLAGS "$TARGET" -oX "$OUTDIR/nmap.xml" 2>&1 || true
         cat "$OUTDIR/nmap.xml" 2>/dev/null || echo ""
         ;;
     nikto)
-        timeout ${NET_TIMEOUT}s nikto -h "$TARGET" -Format json -output "$OUTDIR/nikto.json" 2>&1 || true
+        timeout ${NET_TIMEOUT}s nikto -h "$TARGET" $FLAGS -Format json -output "$OUTDIR/nikto.json" 2>&1 || true
         cat "$OUTDIR/nikto.json" 2>/dev/null || echo '{"vulnerabilities":[]}'
         ;;
     gobuster)
-        WORDLIST="/usr/share/dirb/wordlists/common.txt"
-        timeout ${NET_TIMEOUT}s gobuster dir -u "$TARGET" -w "$WORDLIST" -o "$OUTDIR/gobuster.txt" -q --no-error 2>&1 || true
+        # gobuster บังคับต้องมี -w — ถ้า FLAGS ไม่มี ให้ใส่ wordlist เริ่มต้น
+        if [[ "$FLAGS" != *"-w"* ]]; then
+            FLAGS="$FLAGS -w /usr/share/dirb/wordlists/common.txt"
+        fi
+        timeout ${NET_TIMEOUT}s gobuster dir -u "$TARGET" $FLAGS -o "$OUTDIR/gobuster.txt" -q --no-error 2>&1 || true
         cat "$OUTDIR/gobuster.txt" 2>/dev/null || echo "no results"
         ;;
     sqlmap)
-        timeout ${NET_TIMEOUT}s sqlmap -u "$TARGET" --batch --level=1 --risk=1 \
+        # ไม่ hardcode --level/--risk แล้ว — ถ้าไม่ระบุ sqlmap ใช้ค่า default (level 1 risk 1)
+        timeout ${NET_TIMEOUT}s sqlmap -u "$TARGET" --batch $FLAGS \
             --output-dir="$OUTDIR/sqlmap" --no-logging 2>&1 | tail -50 || true
         ;;
     whatweb)
-        timeout ${NET_TIMEOUT}s whatweb "$TARGET" --log-json="$OUTDIR/whatweb.json" --quiet 2>&1 || true
+        timeout ${NET_TIMEOUT}s whatweb "$TARGET" $FLAGS --log-json="$OUTDIR/whatweb.json" --quiet 2>&1 || true
         cat "$OUTDIR/whatweb.json" 2>/dev/null || echo '[]'
         ;;
     dnsrecon)
-        timeout ${NET_TIMEOUT}s dnsrecon -d "$TARGET" -j "$OUTDIR/dnsrecon.json" 2>&1 || true
+        timeout ${NET_TIMEOUT}s dnsrecon -d "$TARGET" $FLAGS -j "$OUTDIR/dnsrecon.json" 2>&1 || true
         cat "$OUTDIR/dnsrecon.json" 2>/dev/null || echo '[]'
         ;;
 esac

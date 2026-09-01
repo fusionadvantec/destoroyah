@@ -23,7 +23,7 @@ router.get("/", async (req, res) => {
 
 // ─── POST /api/scans ──────────────────────────────────────
 router.post("/", async (req, res) => {
-  const { projectName, targets, scanType, tools, intensity, inScope, outScope } = req.body;
+  const { projectName, targets, scanType, tools, intensity, inScope, outScope, params } = req.body;
   const scanId = randomUUID();
   try {
     await db.query(
@@ -37,7 +37,8 @@ router.post("/", async (req, res) => {
     return res.status(500).json({ error: err.message });
   }
   res.json({ scanId, status: "queued" });
-  runScanPipeline(scanId, { targets, tools, intensity }).catch(console.error);
+  // params = { toolName: { paramName: value } } — user เลือกจาก UI (optional)
+  runScanPipeline(scanId, { targets, tools, intensity, params: params || {} }).catch(console.error);
 });
 
 // ─── GET /api/scans/:id ───────────────────────────────────
@@ -64,7 +65,7 @@ router.get("/:id/outputs", async (req, res) => {
 });
 
 // ─── Scan Pipeline ────────────────────────────────────────
-async function runScanPipeline(scanId, { targets, tools, intensity }) {
+async function runScanPipeline(scanId, { targets, tools, intensity, params = {} }) {
   const publish = (event, data) =>
     redis.publish(`scan:${scanId}`, JSON.stringify({ event, ...data }));
 
@@ -82,34 +83,46 @@ async function runScanPipeline(scanId, { targets, tools, intensity }) {
 
     for (const tool of tools) {
       for (const target of targets) {
-        await publish("tool_start", { tool, target });
+        // param ที่ user เลือกสำหรับ tool นี้ (อาจไม่มี = ใช้ default)
+        const toolParams = params[tool];
+        await publish("tool_start", { tool, target, params: toolParams || {} });
 
         try {
-          const { flags } = buildToolArgs(tool, intensity);
+          // ถ้า user กำหนด params มา → ส่ง structured params ให้ bridge validate + build
+          // ถ้าไม่ → fallback flags ตาม intensity แบบเดิม (backward compat กับ nmap)
+          const body = { tool, scan_id: scanId, target };
+          if (toolParams && Object.keys(toolParams).length > 0) {
+            body.params = toolParams;
+          } else {
+            body.flags = buildToolArgs(tool, intensity).flags;
+          }
 
-          // เรียก mcp-python /call_tool — guardrail validate target ที่นี่
+          // เรียก mcp-python /call_tool — guardrail validate target + params ที่นี่
           const resp = await fetch(`${MCP_URL}/call_tool`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ tool, scan_id: scanId, target, flags }),
+            body: JSON.stringify(body),
           });
 
           if (!resp.ok) {
             const err = await resp.json().catch(() => ({}));
-            throw new Error(err.detail || `HTTP ${resp.status}`);
+            // แปลง error param ให้อ่านง่าย (validate ล้มเหลว)
+            const detail = err.detail?.errors ? err.detail.errors.join("; ") : (err.detail || `HTTP ${resp.status}`);
+            throw new Error(typeof detail === "string" ? detail : JSON.stringify(detail));
           }
 
           const result = await resp.json();
           const rawText = result.raw_output || JSON.stringify(result.parsed || {}, null, 2);
+          const flags = result.flags || "";
 
           await db.query(
-            `INSERT INTO scan_outputs (id, scan_id, tool, target, raw_output)
-             VALUES ($1,$2,$3,$4,$5)`,
-            [randomUUID(), scanId, tool, target, rawText]
+            `INSERT INTO scan_outputs (id, scan_id, tool, target, raw_output, flags)
+             VALUES ($1,$2,$3,$4,$5,$6)`,
+            [randomUUID(), scanId, tool, target, rawText, flags]
           );
-          console.log(`[db] scan_outputs INSERT scan=${scanId} tool=${tool} target=${target} bytes=${rawText.length}`);
+          console.log(`[db] scan_outputs INSERT scan=${scanId} tool=${tool} target=${target} flags="${flags}" bytes=${rawText.length}`);
 
-          await publish("tool_done", { tool, target, output: rawText.slice(0, 1000) });
+          await publish("tool_done", { tool, target, output: rawText.slice(0, 1000), flags });
 
         } catch (toolErr) {
           console.error(`[pipeline] ${tool} failed:`, toolErr.message);

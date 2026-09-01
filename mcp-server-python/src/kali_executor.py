@@ -25,10 +25,19 @@ def _validate_target_format(target: str) -> bool:
     return len(clean) > 0 and all(c in allowed for c in clean)
 
 
+# charset ที่อนุญาตใน flags string — ใช้ whitelist ไม่ใช้ regex (ตาม CLAUDE.md)
+# ครอบคลุมสิ่งที่ 6 tools ต้องใช้ (เช่น -p 80,443 / --level=3 / -w /path/list.txt)
+# ไม่มี shell metacharacter ใดๆ (; | & ` $ ( ) < > ! quote backslash space-splitting ปลอดภัย)
+_FLAGS_ALLOWED = set(
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 .,-_:/="
+)
+
+
 def _validate_flags(flags: str) -> str:
+    """คืน flags ถ้าปลอดภัย (อยู่ใน whitelist และไม่ยาวเกิน) ไม่งั้นคืน '' """
     if not flags:
         return ""
-    if re.match(r"^[-a-zA-Z0-9. ]{0,100}$", flags):
+    if len(flags) <= 200 and all(c in _FLAGS_ALLOWED for c in flags):
         return flags
     return ""
 

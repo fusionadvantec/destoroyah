@@ -23,6 +23,7 @@ from pydantic import BaseModel
 from guardrail import guardrail
 from kali_executor import KaliExecutor, KaliExecutionError, ALLOWED_TOOLS
 from mcp_server import TOOL_DEFINITIONS
+from tool_params import all_tool_params, build_flags
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("http-bridge")
@@ -57,17 +58,26 @@ class CallToolRequest(BaseModel):
     scan_id: str
     target: str
     flags: str = ""
+    # structured parameters (ทั้ง Manual และ AI ส่งมาทางนี้) — validate + ประกอบเป็น flags ที่นี่
+    params: dict | None = None
 
 
 @app.get("/tools")
 async def list_tools():
-    """เทียบเท่ากับ MCP list_tools() — Ollama agent ดึง schema นี้ไปสร้าง prompt"""
+    """เทียบเท่ากับ MCP list_tools() — AI agent ดึง schema นี้ไปสร้าง prompt"""
     return {
         "tools": [
             {"name": t.name, "description": t.description, "inputSchema": t.inputSchema}
             for t in TOOL_DEFINITIONS
         ]
     }
+
+
+@app.get("/tool_params")
+async def tool_params():
+    """คืน structured parameter spec ของทุก tool — ให้ frontend สร้าง UI และ AI เลือก param
+    (single source of truth เดียวกับที่ /call_tool ใช้ validate)"""
+    return {"tools": all_tool_params()}
 
 
 @app.post("/register_scan")
@@ -87,6 +97,19 @@ async def call_tool(req: CallToolRequest):
     if req.tool not in ALLOWED_TOOLS:
         raise HTTPException(400, f"Unknown tool: {req.tool}")
 
+    # ── ประกอบ flags จาก structured params (ทั้ง Manual และ AI) ──
+    # ถ้ามี params → validate + build ที่นี่ (single source of truth)
+    # optional ที่ไม่ได้ส่ง → ถูกตัดทิ้ง ไม่มี flag เปล่า (กัน command พัง)
+    # ถ้าไม่มี params → ใช้ req.flags แบบเดิม (backward compat)
+    if req.params is not None:
+        built_flags, applied, errors = build_flags(req.tool, req.params)
+        if errors:
+            logger.warning(f"param validation failed: tool={req.tool} errors={errors}")
+            raise HTTPException(400, detail={"error": "INVALID_PARAMS", "errors": errors})
+        effective_flags = built_flags
+    else:
+        effective_flags = req.flags
+
     # ★ GUARDRAIL CHECK — เหมือนกับฝั่ง MCP stdio เป๊ะ ★
     is_allowed, reason = guardrail.validate_target(req.scan_id, req.target)
     if not is_allowed:
@@ -97,7 +120,7 @@ async def call_tool(req: CallToolRequest):
             "scanId": req.scan_id,
             "tool": req.tool,
             "target": req.target,
-            "flags": req.flags,
+            "flags": effective_flags,
             "status": "error",
             "durationMs": 0,
             "outputLines": 0,
@@ -113,7 +136,7 @@ async def call_tool(req: CallToolRequest):
         # (เป็นสาเหตุที่ scan ค้างสถานะ running และ container ขึ้น unhealthy)
         result = await run_in_threadpool(
             executor.run_tool,
-            tool=req.tool, target=req.target, flags=req.flags, scan_id=req.scan_id,
+            tool=req.tool, target=req.target, flags=effective_flags, scan_id=req.scan_id,
         )
         result["raw_output"] = result["raw_output"][:3000]
 
@@ -139,7 +162,7 @@ async def call_tool(req: CallToolRequest):
             "scanId": req.scan_id,
             "tool": req.tool,
             "target": req.target,
-            "flags": req.flags,
+            "flags": effective_flags,
             "status": "error",
             "durationMs": _now_ms() - started,
             "outputLines": 0,

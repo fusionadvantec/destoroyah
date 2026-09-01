@@ -70,11 +70,50 @@ ollama pull qwen2.5:3b
 ```
 
 > ⚠️ อย่าใช้ model ใหญ่กว่านี้ถ้า RAM ไม่ถึง 16GB — ทดสอบแล้วว่า `qwen3.6` (23GB) function calling ไม่เสถียรบน 8GB RAM (หยุดทำงานกลางคัน)
+### 1.2 ติดตั้ง localAI
+1. สร้างโฟลเดอร์เก็บโมเดล
+
+mkdir C:\localai\models
+cd C:\localai
+2. ดาวน์โหลด Gemma 3 1B (GGUF, Q4_K_M)
+curl.exe -L -o C:\localai\models\gemma-3-1b-it-Q4_K_M.gguf "https://huggingface.co/<repo>/resolve/main/gemma-3-1b-it-Q4_K_M.gguf"
+
+3.สร้างไฟล์ config คู่กับโมเดล
+สร้างไฟล์ C:\localai\models\gemma-3-1b.yaml
+
+name: gemma-3-1b
+backend: llama-cpp
+parameters:
+  model: gemma-3-1b-it-Q4_K_M.gguf
+context_size: 4096
+f16: true
+
+### 1.3 เลือก AI Provider (Ollama / LocalAI / Claude)
+
+แอปรองรับ AI provider 3 ตัว เลือกได้ที่หน้า **Settings** (ค่าที่เลือกถูกใช้กับ Agentic Scan):
+
+- **Ollama** — รันบน Windows host (qwen2.5:3b เสถียรสุดสำหรับ function calling)
+- **LocalAI** — container `pentestai-localai` (OpenAI-compatible, เช่น gemma-3-1b)
+- **Claude** — Anthropic API ผ่าน OpenAI-compatible endpoint (ต้องตั้ง `ANTHROPIC_API_KEY` ใน `.env`)
+
+ทั้ง 3 provider คุยแบบ OpenAI-compatible จึงใช้ client ตัวเดียวกัน — ดู `mcp-server-python/src/providers.py`
+ขณะรัน Agentic Scan หน้า scan จะแสดง **provider / model / token usage** (prompt, completion, total)
+ถ้า provider ไม่คืน token usage จะแสดง `Token Usage: Not available` โดยไม่ทำให้ scan พัง
 
 ### 2. ตั้งค่า environment
 
 ```bash
 cp .env.example .env
+```
+
+ตั้งค่า AI provider ใน `.env` (มีค่า default ให้แล้ว):
+
+```bash
+AI_PROVIDER=ollama            # provider เริ่มต้น (ollama | localai | claude)
+OLLAMA_MODEL=qwen2.5:3b
+LOCALAI_MODEL=gemma-3-1b
+ANTHROPIC_API_KEY=            # ใส่ key เพื่อเปิดใช้ Claude
+CLAUDE_MODEL=claude-sonnet-5
 ```
 
 แก้ `docker-compose.yml` ส่วน `ollama.volumes` ให้ตรงกับ path บนเครื่องคุณ:
@@ -93,6 +132,20 @@ docker compose up --build
 ครั้งแรกใช้เวลา ~10-15 นาที (build Kali image)
 
 เปิด **http://localhost:3000** ได้เลย — ไม่มีหน้า login (รันแบบ local เครื่องเดียว จึงไม่มีระบบ auth)
+
+> schema มีการเพิ่ม column (ai provider/token) + table `app_settings` — backend รัน migration
+> แบบ idempotent (`ADD COLUMN IF NOT EXISTS`) ให้อัตโนมัติตอน start จึง**ไม่ต้อง** `down -v`
+> สำหรับ volume เดิม (ยกเว้นกรณีเปลี่ยน `DB_PASSWORD`)
+
+### Command Parameters (Manual + AI Scan)
+
+ทั้ง 6 tools (nmap, nikto, gobuster, sqlmap, whatweb, dnsrecon) รองรับ parameter แบบ structured:
+
+- **Manual Scan** — เลือก/กรอก parameter ในหน้า New Scan (step 2) และเห็น **command preview** ก่อนเริ่ม
+- **AI Scan** — AI เลือก parameter เองจากรายการที่รองรับ และหน้า scan แสดงว่าเป็น parameter ที่ AI เลือก
+
+parameter ทั้งหมดนิยามไว้ที่เดียวใน `mcp-server-python/src/tool_params.py` (single source of truth)
+โดย **optional ที่ไม่ได้กรอกจะถูกตัดทิ้ง** — command จะรันแบบ default ปกติ ไม่มี flag เปล่าที่ทำให้ error
 
 ---
 

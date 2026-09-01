@@ -26,4 +26,12 @@ export const api = {
   // Reports
   generateReport: (scanId) => req("/api/reports/generate", { method: "POST", body: JSON.stringify({ scanId }) }),
   getReport: (scanId) => req(`/api/reports/${scanId}`),
+
+  // Settings — AI provider/model
+  getSettings: () => req("/api/settings"),
+  saveSettings: (data) => req("/api/settings", { method: "PUT", body: JSON.stringify(data) }),
+  getProviders: () => req("/api/settings/providers"),
+
+  // Tool parameter spec (single source of truth จาก MCP)
+  getToolParams: () => req("/api/settings/tool-params"),
 };
