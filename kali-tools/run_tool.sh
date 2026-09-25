@@ -26,8 +26,9 @@ except:
 VALID=$(echo "$TARGET" | python3 -c "
 import sys
 t = sys.stdin.read().strip()
-bad = set(';|&\`\$()<>!\n\r\x27\x22\\\\')
-allowed = set('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_:/[]@')
+bad = set(';|\`\$()<>!\n\r\x27\x22\\\\')
+# ?=&%+ สำหรับ query string ของ sqlmap — ค่า target ถูก quote ไว้ที่ command ด้านล่าง
+allowed = set('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_:/[]@?=&%+')
 clean = t.replace('https://','').replace('http://','')
 if t and not any(c in bad for c in t) and all(c in allowed for c in clean) and len(clean) > 0:
     print('ok')
