@@ -27,6 +27,14 @@ go.work.sum
 # env file
 .env
 
+# Node / Next / Python install and test artifacts
+node_modules/
+.next/
+out/
+__pycache__/
+.pytest_cache/
+*.py[cod]
+
 # IDE
 .vscode/
 .idea/
