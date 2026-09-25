@@ -12,13 +12,22 @@ class KaliExecutionError(Exception):
     pass
 
 
+# ตัวอักษรที่อนุญาตใน target หลังตัด scheme — ต้องตรงกับ whitelist ใน kali-tools/run_tool.sh
+# ? = & % + ใช้ใน query string (เช่น sqlmap http://host/page?id=1&x=2)
+# ปลอดภัยเพราะ run_tool.sh ส่ง target เป็น "$TARGET" (quote ไว้) ไม่มี shell metacharacter ที่เหลือ
+_TARGET_ALLOWED_CHARS = (
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_:/[]@?=&%+"
+)
+_TARGET_FORBIDDEN = [';', '|', '`', '$', '(', ')', '<', '>', '!', '\n', '\r', "'", '"', '\\']
+
+
 def _validate_target_format(target: str) -> bool:
     if not isinstance(target, str) or len(target) > 500:
         return False
-    for ch in [';', '|', '&', '`', '$', '(', ')', '<', '>', '!', '\n', '\r', "'", '"', '\\']:
+    for ch in _TARGET_FORBIDDEN:
         if ch in target:
             return False
-    allowed = set('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_:/[]@')
+    allowed = set(_TARGET_ALLOWED_CHARS)
     clean = target
     if clean.startswith('https://') or clean.startswith('http://'):
         clean = clean.split('://', 1)[1]

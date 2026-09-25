@@ -206,6 +206,9 @@ Be concise and factual. Base the summary ONLY on the provided tool output — do
 
         คืน dict รวม final_message, tool_calls, planned, usage (token), provider info
         """
+        if not targets:
+            raise ValueError("targets required")
+
         client, cfg = providers.build_client(provider, model)
         model_name = cfg["model"]
         logger.info(f"[agent] provider={cfg['provider']} model={model_name}")
@@ -222,8 +225,8 @@ Be concise and factual. Base the summary ONLY on the provided tool output — do
         plan, plan_usage = self._plan(client, model_name, tool_catalog, valid_names, targets, objective)
         logger.info(f"[agent] plan: {plan}")
 
-        # target ถูกล็อกที่ตัวแรกเสมอ — AI เลือกไม่ได้
-        target = targets[0]
+        # สแกนทุก target ที่ user ส่งมา — AI เลือกหรือสลับ target ไม่ได้
+        # (ค่า target ในแผนของ AI ถูกละทิ้ง ใช้เฉพาะชื่อ tool + params)
 
         # ── EXECUTE ───────────────────────────────────────────
         tool_call_log: list[dict] = []
@@ -231,19 +234,20 @@ Be concise and factual. Base the summary ONLY on the provided tool output — do
         reg_result = self._execute_tool_call("register_scan", reg_args)
         tool_call_log.append({"tool": "register_scan", "args": reg_args, "result": reg_result})
 
-        for item in plan:
-            fn_name = item["name"]
-            # บังคับ scan_id + target เสมอ — AI กำหนดไม่ได้ ; params มาจาก AI แต่ validate ที่ bridge
-            fn_args = {"scan_id": scan_id, "target": target, "params": item.get("params", {})}
-            result = self._execute_tool_call(fn_name, fn_args)
-            tool_call_log.append({
-                "tool": fn_name,
-                "args": fn_args,
-                "params": item.get("params", {}),
-                # applied_flags มาจาก bridge หลัง validate (อาจตัด param ที่ผิดออก)
-                "applied_flags": result.get("flags", "") if isinstance(result, dict) else "",
-                "result": result,
-            })
+        for target in targets:
+            for item in plan:
+                fn_name = item["name"]
+                # บังคับ scan_id + target เสมอ — AI กำหนดไม่ได้ ; params มาจาก AI แต่ validate ที่ bridge
+                fn_args = {"scan_id": scan_id, "target": target, "params": item.get("params", {})}
+                result = self._execute_tool_call(fn_name, fn_args)
+                tool_call_log.append({
+                    "tool": fn_name,
+                    "args": fn_args,
+                    "params": item.get("params", {}),
+                    # applied_flags มาจาก bridge หลัง validate (อาจตัด param ที่ผิดออก)
+                    "applied_flags": result.get("flags", "") if isinstance(result, dict) else "",
+                    "result": result,
+                })
 
         # ── SUMMARY ───────────────────────────────────────────
         scan_results = [tc for tc in tool_call_log if tc["tool"] != "register_scan"]

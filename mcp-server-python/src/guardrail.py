@@ -67,13 +67,18 @@ class TargetGuardrail:
         )
 
     def _normalize(self, target: str) -> str:
-        """ลบ http:// https:// path trailing slash และ :port ออก — เหลือแค่ host
+        """ลบ http:// https:// path query fragment และ :port ออก — เหลือแค่ host
 
-        หมายเหตุ: การตัด port ออกไม่ได้ทำให้ AI เปลี่ยน host ได้ — host ยังต้องตรง
-        allowlist อยู่ดี เป็นแค่การ normalize ให้ 'host:80' กับ 'host' ถือว่าตัวเดียวกัน
+        หมายเหตุ: การตัด port/query ออกไม่ได้ทำให้ AI เปลี่ยน host ได้ — host ยังต้องตรง
+        allowlist อยู่ดี เป็นแค่การ normalize ให้ 'host:80' กับ 'host/page?id=1'
+        ถือว่าเป็น host เดียวกัน
         """
         t = re.sub(r"^https?://", "", target.strip())
         t = t.split("/")[0]
+        # query/fragment ไม่ใช่ส่วนของ host — ตัดก่อนเทียบ allowlist
+        # เช่น example.com?id=1 ต้องตรงกับ example.com ไม่ใช่คนละ target
+        t = t.split("?")[0]
+        t = t.split("#")[0]
         t = self._strip_port(t)
         return t.lower()
 
