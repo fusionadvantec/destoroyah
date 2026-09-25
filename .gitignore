@@ -1,50 +1,66 @@
-# If you prefer the allow list template instead of the deny list, see community template:
-# https://github.com/github/gitignore/blob/main/community/Golang/Go.AllowList.gitignore
-#
-# Binaries for programs and plugins
-*.exe
-*.exe~
-*.dll
-*.so
-*.dylib
-
-# Test binary, built with `go test -c`
-*.test
-
-# Code coverage profiles and other test artifacts
-*.out
-coverage.*
-*.coverprofile
-profile.cov
-
-# Dependency directories (remove the comment below to include it)
-# vendor/
-
-# Go workspace file
-go.work
-go.work.sum
-
-# env file
+# ─── Environment / secrets ────────────────────────────────
+# ignore ไฟล์ env ทุกตัวในทุก folder ยกเว้นไฟล์ตัวอย่าง
 .env
+.env.*
+!.env.example
+!.env.*.example
+*.pem
+*.key
 
-# Node / Next / Python install and test artifacts
+# ─── Python (mcp-server-python) ───────────────────────────
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+.python-version
+*.egg-info/
+.eggs/
+build/
+dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.tox/
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+
+# ─── Node / Next.js (frontend, backend) ───────────────────
 node_modules/
 .next/
 out/
-__pycache__/
-.pytest_cache/
-*.py[cod]
+.turbo/
+.vercel/
+next-env.d.ts
+*.tsbuildinfo
+.npm/
+.eslintcache
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+coverage/
 
-# IDE
+# ─── Logs / temp ──────────────────────────────────────────
+*.log
+logs/
+tmp/
+*.tmp
+
+# ─── Editors / IDE ────────────────────────────────────────
 .vscode/
 .idea/
 *.swp
 *.swo
 *~
 
-# OS
+# ─── OS ───────────────────────────────────────────────────
 .DS_Store
 Thumbs.db
+Desktop.ini
 
 # Snyk Security Extension - AI Rules (auto-generated)
 .github/instructions/snyk_rules.instructions.md
