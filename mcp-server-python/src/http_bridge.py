@@ -138,7 +138,10 @@ async def call_tool(req: CallToolRequest):
             executor.run_tool,
             tool=req.tool, target=req.target, flags=effective_flags, scan_id=req.scan_id,
         )
-        result["raw_output"] = result["raw_output"][:3000]
+        # คืน raw output ทั้งก้อนให้ backend บันทึกลง scan_outputs
+        # ห้ามตัดที่นี่ — การตัด 3000 ตัวอักษรมีไว้เฉพาะตอนส่งกลับโมเดลผ่าน stdio
+        # (mcp_server.py) ส่วนหน้า Monitor ตัด preview เองด้านล่าง
+        # ถ้าตัดตรงนี้ ผล nmap/nikto/gobuster ที่ยาวกว่า 3000 ตัวอักษรจะหายจาก DB แบบเงียบๆ
 
         raw = result.get("raw_output", "") or ""
         _record_command({
