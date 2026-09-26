@@ -246,9 +246,21 @@ Be concise and factual. Base the summary ONLY on the provided tool output — do
             })
 
         # ── SUMMARY ───────────────────────────────────────────
+        # tool รันเสร็จแล้ว — ถ้าสรุปพัง (Ollama ล่ม/timeout) ต้องยังคืน tool_calls
+        # ไม่งั้น backend ไม่เขียน scan_outputs และผลที่รันไปแล้วหายทั้งก้อน
         scan_results = [tc for tc in tool_call_log if tc["tool"] != "register_scan"]
-        final_message, sum_usage = self._summarize(client, model_name, targets, objective, scan_results)
-        logger.info("[agent] scan completed — summary generated")
+        try:
+            final_message, sum_usage = self._summarize(
+                client, model_name, targets, objective, scan_results
+            )
+            logger.info("[agent] scan completed — summary generated")
+        except Exception as e:
+            logger.exception("[agent] summary failed — keeping tool results")
+            final_message = (
+                "รัน tool เสร็จแล้ว แต่สร้างสรุปจาก AI ไม่สำเร็จ "
+                f"({type(e).__name__}) ผลลัพธ์ดิบของแต่ละ tool ถูกบันทึกไว้แล้ว"
+            )
+            sum_usage = {}
 
         usage = _merge_usage(plan_usage, sum_usage)
 
