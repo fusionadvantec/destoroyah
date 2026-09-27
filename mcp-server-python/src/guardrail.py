@@ -19,7 +19,7 @@ class ScanSession:
     scan_id: str
     allowed_targets: list[str]
     created_at: float = field(default_factory=time.time)
-    ttl_seconds: int = 3600  # session หมดอายุใน 1 ชม.
+    ttl_seconds: int = 3600  # หมดอายุ 1 ชม. หลัง validate สำเร็จครั้งล่าสุด
 
     def is_expired(self) -> bool:
         return (time.time() - self.created_at) > self.ttl_seconds
@@ -59,6 +59,12 @@ class TargetGuardrail:
 
         for allowed in session.allowed_targets:
             if self._target_matches(normalized, allowed):
+                # classic scan รันทีละ tool/target และแต่ละตัวยาวได้ถึง 180 วินาที
+                # 6 tools * หลาย target รวมกันเกิน 1 ชม. ได้ง่าย ถ้าไม่เลื่อน ttl
+                # ตัวที่เหลือจะถูกปฏิเสธทั้งที่ user ยังสแกนอยู่ และ pipeline บันทึกเป็น error
+                # แล้วปิด scan เป็น done — host ท้ายๆ ไม่ถูกสแกนจริง
+                # รีเซ็ตเมื่อ target ผ่านเท่านั้น เพื่อไม่ให้การยิง target นอก allowlist ยืด session
+                session.created_at = time.time()
                 return True, "ok"
 
         return False, (
