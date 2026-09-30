@@ -100,8 +100,10 @@ case "$TOOL" in
         ;;
     sqlmap)
         # ไม่ hardcode --level/--risk แล้ว — ถ้าไม่ระบุ sqlmap ใช้ค่า default (level 1 risk 1)
+        # stdout คือผลลัพธ์ชุดเดียวที่ backend เก็บ — output-dir ถูกลบตอนจบ
+        # ห้าม tail เพราะจะตัด findings ต้น log (เช่นรายการ DB) ทิ้งแบบเงียบๆ
         timeout ${NET_TIMEOUT}s sqlmap -u "$TARGET" --batch $FLAGS \
-            --output-dir="$OUTDIR/sqlmap" --no-logging 2>&1 | tail -50 || true
+            --output-dir="$OUTDIR/sqlmap" --no-logging 2>&1 || true
         ;;
     whatweb)
         timeout ${NET_TIMEOUT}s whatweb "$TARGET" $FLAGS --log-json="$OUTDIR/whatweb.json" --quiet 2>&1 || true
