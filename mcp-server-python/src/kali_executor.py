@@ -42,6 +42,69 @@ def _validate_flags(flags: str) -> str:
     return ""
 
 
+# nmap/dnsrecon รับได้แค่ host — URL ทั้งก้อนจะถูก resolve เป็นชื่อ host แล้วพัง
+# web tools ต้องการ scheme — hostname ล้วนทำให้ gobuster/sqlmap ออกทันที
+_HOST_TOOLS = frozenset({"nmap", "dnsrecon"})
+_URL_TOOLS = frozenset({"nikto", "gobuster", "sqlmap", "whatweb"})
+
+
+def _split_scheme(target: str) -> tuple[str, str]:
+    """คืน (scheme รวม :// ถ้ามี, ส่วนที่เหลือ) — เทียบ scheme แบบไม่สนตัวพิมพ์"""
+    lower = target.lower()
+    for scheme in ("https://", "http://"):
+        if lower.startswith(scheme):
+            return target[: len(scheme)], target[len(scheme) :]
+    return "", target
+
+
+def _strip_port(host: str) -> str:
+    """ตัด :port ท้าย host ออก โดยไม่พังกรณี IPv6"""
+    if host.startswith("["):
+        end = host.find("]")
+        return host[1:end] if end != -1 else host
+    if host.count(":") == 1:
+        left, right = host.rsplit(":", 1)
+        if right.isdigit():
+            return left
+    return host
+
+
+def _host_only(target: str) -> str:
+    """เหลือแค่ host — ตัด scheme, path, query, fragment และ port"""
+    _scheme, rest = _split_scheme(target.strip())
+    rest = rest.split("?", 1)[0]
+    rest = rest.split("#", 1)[0]
+    hostport = rest.split("/", 1)[0]
+    return _strip_port(hostport)
+
+
+def _ensure_http_url(target: str) -> str:
+    """ถ้าไม่มี scheme ให้เติม http:// — มีอยู่แล้วคงสตริงเดิม (รวม path/query)"""
+    target = target.strip()
+    scheme, _rest = _split_scheme(target)
+    if scheme:
+        return target
+    return "http://" + target
+
+
+def derive_tool_target(tool: str, target: str) -> str:
+    """ปรับรูปแบบ target ให้ตรงกับ tool โดยไม่เปลี่ยน host ที่ user กำหนด
+
+    ตัวอย่าง: https://example.com/admin
+      nmap/dnsrecon -> example.com
+      nikto/gobuster/sqlmap/whatweb -> https://example.com/admin
+    hostname ล้วนอย่าง example.com จะถูกเติม http:// ให้เฉพาะ web tools
+    """
+    if not isinstance(target, str):
+        return target
+    if tool in _HOST_TOOLS:
+        host = _host_only(target)
+        return host or target
+    if tool in _URL_TOOLS:
+        return _ensure_http_url(target)
+    return target
+
+
 class KaliExecutor:
     def __init__(self, docker_host=None):
         self.client = docker.from_env() if not docker_host else docker.DockerClient(base_url=docker_host)
@@ -51,6 +114,11 @@ class KaliExecutor:
             raise KaliExecutionError(f"Tool '{tool}' not allowed")
 
         if not _validate_target_format(target):
+            raise KaliExecutionError(f"Invalid target format: {target}")
+
+        # ส่งรูปแบบที่ tool รับได้เข้า Kali — ค่าที่คืนให้ caller ยังเป็น target เดิมของ user
+        tool_target = derive_tool_target(tool, target)
+        if not _validate_target_format(tool_target):
             raise KaliExecutionError(f"Invalid target format: {target}")
 
         safe_flags = _validate_flags(flags)
@@ -65,7 +133,7 @@ class KaliExecutor:
 
         # ส่ง target ตรงๆ ไม่ต้อง JSON wrap — run_tool.sh รับ positional args
         args_json = json.dumps({
-            "target": target,
+            "target": tool_target,
             "flags": safe_flags,
             "scanId": scan_id
         })
