@@ -11,6 +11,7 @@ import reportRoutes  from "./routes/reports.js";
 import monitorRoutes  from "./routes/monitor.js";
 import agenticRoutes  from "./routes/agentic.js";
 import settingsRoutes from "./routes/settings.js";
+import { attachRedisErrorHandler, markAbandonedScans } from "./runtimeGuards.js";
 
 const app        = express();
 const httpServer = createServer(app);
@@ -23,6 +24,8 @@ app.use(express.json());
 export const db = new pg.Pool({ connectionString: process.env.DATABASE_URL });
 
 export const redis = createClient({ url: process.env.REDIS_URL });
+// ต้องติด listener ก่อน connect — ไม่งั้นซ็อกเก็ตหลุดจะเป็น Unhandled 'error' event แล้ว process ตาย
+attachRedisErrorHandler(redis, "main");
 await redis.connect();
 
 // ── Idempotent migration ──────────────────────────────────
@@ -54,6 +57,13 @@ try {
   console.error("[db] migration failed:", err.message);
 }
 
+// สแกนที่ค้างจาก process รอบก่อนไม่มี pipeline มาเก็บต่อ — ตั้งเป็น error แทนที่จะโชว์ Running ตลอดไป
+try {
+  await markAbandonedScans(db);
+} catch (err) {
+  console.error("[db] abandoned scan cleanup failed:", err.message);
+}
+
 console.log("Backend started");
 console.log(`   MCP    : ${process.env.MCP_PYTHON_URL || "http://mcp-python:8088"}`);
 console.log(`   DB     : ${process.env.DATABASE_URL?.replace(/:([^:@]+)@/, ":***@")}`);
@@ -68,6 +78,7 @@ app.get("/health", (_, res) => res.json({ ok: true, model: process.env.OLLAMA_MO
 
 // ── Realtime: Redis pub/sub → Socket.IO ──────────────────
 const subscriber = redis.duplicate();
+attachRedisErrorHandler(subscriber, "subscriber");
 await subscriber.connect();
 
 // scan updates
