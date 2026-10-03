@@ -11,6 +11,7 @@ import reportRoutes  from "./routes/reports.js";
 import monitorRoutes  from "./routes/monitor.js";
 import agenticRoutes  from "./routes/agentic.js";
 import settingsRoutes from "./routes/settings.js";
+import { attachPoolErrorHandler } from "./dbGuard.js";
 
 const app        = express();
 const httpServer = createServer(app);
@@ -21,6 +22,8 @@ app.use(express.json());
 
 // ── DB + Redis + Ollama ───────────────────────────────────
 export const db = new pg.Pool({ connectionString: process.env.DATABASE_URL });
+// ต้องติด listener ก่อน query แรก — ไม่งั้น postgres หลุดจะเป็น Unhandled 'error' event แล้ว process ตาย
+attachPoolErrorHandler(db);
 
 export const redis = createClient({ url: process.env.REDIS_URL });
 await redis.connect();
