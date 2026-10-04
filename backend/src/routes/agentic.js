@@ -3,6 +3,7 @@ import { Router } from "express";
 import { db, redis } from "../index.js";
 import { randomUUID } from "crypto";
 import { getSettings } from "./settings.js";
+import { AGENT_MAX_POLLS, AGENT_POLL_INTERVAL_MS, pendingAgentOutputs } from "../agenticOutputs.js";
 
 const router = Router();
 const MCP_PYTHON_URL = process.env.MCP_PYTHON_URL || "http://mcp-python:8088";
@@ -95,53 +96,62 @@ async function runAgenticPipeline(scanId, targets, objective, ai = {}) {
 
     if (!startResp.ok) throw new Error(`Agent start failed: ${startResp.status}`);
 
-    // poll จนกว่าจะเสร็จ — แต่ละ poll timeout 15 วินาที
-    // รวม max 200 polls × 3 วินาที = 10 นาที
-    // เพิ่มเป็น 30 นาทีถ้าอยากให้ agent ทำงานนานขึ้น (แต่ไม่ควรเกิน 30 นาที)
-    const maxPolls = 600; // 600 polls × 3 seconds = 1800 seconds = 30 minutes
+    // เขียน scan_outputs ทุกครั้งที่ agent รายงาน tool ใหม่ แม้ status ยังเป็น running
+    // ถ้าเขียนตอน done อย่างเดียว แล้ว poll หมดเวลาระหว่าง summary ผลที่รันจบแล้วจะไม่ถึง DB
+    let processed = 0;
+    let savedRows = 0;
     let result = null;
 
-    for (let i = 0; i < maxPolls; i++) {
-      await new Promise(r => setTimeout(r, 3000));
+    const ingest = async (status) => {
+      const pending = pendingAgentOutputs(status?.result?.tool_calls, processed);
+      for (const row of pending) {
+        if (!row.skip) {
+          await db.query(
+            `INSERT INTO scan_outputs (id, scan_id, tool, target, raw_output, flags)
+             VALUES ($1,$2,$3,$4,$5,$6)`,
+            [randomUUID(), scanId, row.tool, row.target, row.rawText, row.flags]
+          );
+          savedRows += 1;
+          console.log(`[db] scan_outputs INSERT scan=${scanId} tool=${row.tool} target=${row.target} flags="${row.flags}" bytes=${row.rawText.length} (agentic)`);
+          await publish("tool_done", {
+            tool: row.tool,
+            target: row.target,
+            output: row.rawText.slice(0, 1000),
+            flags: row.flags,
+            params: row.params,
+            agentic: true,
+            aiSelected: true, // ระบุชัดว่า parameter เลือกโดย AI
+          });
+        }
+        processed = row.index + 1;
+      }
+    };
+
+    const readStatus = async () => {
+      const statusResp = await fetchWithTimeout(
+        `${MCP_PYTHON_URL}/agent/status/${scanId}`,
+        {},
+        15000
+      );
+      return statusResp.json();
+    };
+
+    for (let i = 0; i < AGENT_MAX_POLLS; i++) {
+      await new Promise(r => setTimeout(r, AGENT_POLL_INTERVAL_MS));
 
       let status;
       try {
-        const statusResp = await fetchWithTimeout(
-          `${MCP_PYTHON_URL}/agent/status/${scanId}`,
-          {},
-          15000  // timeout 15 วินาทีต่อ poll
-        );
-        status = await statusResp.json();
+        status = await readStatus();
       } catch (pollErr) {
         // poll timeout ไม่ถือเป็น fatal — ลอง poll ต่อไป
         console.warn(`[agentic] poll ${i} timeout, retrying...`);
         continue;
       }
 
+      await ingest(status);
+
       if (status.status === "done") {
         result = status.result;
-
-        for (const tc of result.tool_calls || []) {
-          if (tc.tool === "register_scan") continue; // setup ไม่ใช่ผลลัพธ์ tool
-          const rawText = tc.result?.raw_output || JSON.stringify(tc.result || {}, null, 2);
-          // flags/parameters ที่ AI เลือก (ผ่าน validate ที่ bridge แล้ว)
-          const flags = tc.applied_flags || tc.result?.flags || "";
-          await db.query(
-            `INSERT INTO scan_outputs (id, scan_id, tool, target, raw_output, flags)
-             VALUES ($1,$2,$3,$4,$5,$6)`,
-            [randomUUID(), scanId, tc.tool, tc.args?.target || "", rawText, flags]
-          );
-          console.log(`[db] scan_outputs INSERT scan=${scanId} tool=${tc.tool} target=${tc.args?.target || ""} flags="${flags}" bytes=${rawText.length} (agentic)`);
-          await publish("tool_done", {
-            tool: tc.tool,
-            target: tc.args?.target || "",
-            output: rawText.slice(0, 1000),
-            flags,
-            params: tc.params || {},
-            agentic: true,
-            aiSelected: true, // ระบุชัดว่า parameter เลือกโดย AI
-          });
-        }
         break;
       }
 
@@ -150,7 +160,26 @@ async function runAgenticPipeline(scanId, targets, objective, ai = {}) {
       }
     }
 
-    if (!result) throw new Error("Agent timeout — ไม่เสร็จภายใน 10 นาที");
+    if (!result) {
+      // กันช่วงที่ agent ตอบ done พอดีตอนครบจำนวน poll
+      let status = null;
+      try {
+        status = await readStatus();
+      } catch (finalErr) {
+        console.warn(`[agentic] final status read failed: ${finalErr.message}`);
+      }
+      if (status) {
+        await ingest(status);
+        if (status.status === "done") result = status.result;
+        else if (status.status === "error") throw new Error(status.error || "Agent failed");
+      }
+    }
+
+    if (!result) {
+      const budgetMin = Math.round((AGENT_MAX_POLLS * AGENT_POLL_INTERVAL_MS) / 60000);
+      const kept = savedRows > 0 ? " ผล tool ที่รันจบแล้วถูกบันทึกไว้" : "";
+      throw new Error(`Agent timeout — ไม่เสร็จภายใน ${budgetMin} นาที${kept}`);
+    }
 
     // token usage อาจไม่มีถ้า provider ไม่คืน (เช่นบาง LocalAI backend) — เก็บเท่าที่มี
     const usage = result.usage || {};

@@ -52,10 +52,14 @@ jobs:
         working-directory: backend
         run: npm ci
 
-      # package.json only defines "start". There is no lint, test, or build script.
+      # package.json only defines "start". Unit tests are node:test files.
       - name: Syntax-check
         working-directory: backend
         run: find src -name '*.js' -print0 | xargs -0 -n1 node --check
+
+      - name: Unit tests
+        working-directory: backend
+        run: node --test src/agenticOutputs.test.js
 
   frontend:
     name: Frontend
