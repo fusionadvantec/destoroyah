@@ -200,9 +200,13 @@ Be concise and factual. Base the summary ONLY on the provided tool output — do
 
     # ─── main entry ──────────────────────────────────────────
     def run_scan(self, scan_id: str, targets: list[str], objective: str,
-                 provider: str | None = None, model: str | None = None) -> dict:
+                 provider: str | None = None, model: str | None = None,
+                 on_progress=None) -> dict:
         """
         เริ่ม scan แบบ plan-then-execute โดยใช้ provider/model ที่เลือกจาก Settings
+
+        on_progress(partial) ถูกเรียกทุกครั้งที่ tool รันจบ (ก่อน summary)
+        เพื่อให้ backend เขียน scan_outputs ได้โดยไม่ต้องรอให้ทั้ง job เป็น done
 
         คืน dict รวม final_message, tool_calls, planned, usage (token), provider info
         """
@@ -230,6 +234,7 @@ Be concise and factual. Base the summary ONLY on the provided tool output — do
         reg_args = {"scan_id": scan_id, "targets": targets}
         reg_result = self._execute_tool_call("register_scan", reg_args)
         tool_call_log.append({"tool": "register_scan", "args": reg_args, "result": reg_result})
+        self._report_progress(on_progress, tool_call_log, plan, cfg, model_name, plan_usage)
 
         for item in plan:
             fn_name = item["name"]
@@ -244,6 +249,7 @@ Be concise and factual. Base the summary ONLY on the provided tool output — do
                 "applied_flags": result.get("flags", "") if isinstance(result, dict) else "",
                 "result": result,
             })
+            self._report_progress(on_progress, tool_call_log, plan, cfg, model_name, plan_usage)
 
         # ── SUMMARY ───────────────────────────────────────────
         scan_results = [tc for tc in tool_call_log if tc["tool"] != "register_scan"]
@@ -264,6 +270,21 @@ Be concise and factual. Base the summary ONLY on the provided tool output — do
         }
 
     @staticmethod
+    def _report_progress(on_progress, tool_call_log, plan, cfg, model_name, usage) -> None:
+        """ส่งสำเนาผล tool ที่รันแล้ว — ไม่แชร์ list เดิม ไม่งั้น poll อ่านค่าที่ยัง append อยู่"""
+        if on_progress is None:
+            return
+        on_progress({
+            "final_message": "",
+            "tool_calls": [dict(tc) for tc in tool_call_log],
+            "planned_tools": [t["name"] for t in plan],
+            "provider": cfg["provider"],
+            "provider_label": cfg["label"],
+            "model": model_name,
+            "usage": dict(usage) if usage else {},
+        })
+
+    @staticmethod
     def _build_catalog(schemas: list[dict], valid_names: set[str]) -> str:
         """ประกอบ catalog: ชื่อ tool + คำอธิบาย + parameter ที่รองรับ"""
         lines = []
@@ -282,6 +303,19 @@ Be concise and factual. Base the summary ONLY on the provided tool output — do
 
 # backward-compat alias — ชื่อเดิมที่ import ใน main.py เดิม
 OllamaAgent = AIAgent
+
+
+def failed_job(previous: dict | None, error: str) -> dict:
+    """คง result ที่รายงานไประหว่างรันไว้ เมื่อขั้นตอนถัดไป (เช่น summary) ล้มเหลว
+
+    ถ้าทิ้ง result แล้วตั้ง status=error อย่างเดียว backend จะไม่เห็น tool output
+    ที่รันจบแล้ว และจะไม่เขียนลง scan_outputs
+    """
+    failed = {"status": "error", "error": error}
+    result = (previous or {}).get("result")
+    if result:
+        failed["result"] = result
+    return failed
 
 
 def _merge_usage(*usages: dict) -> dict:

@@ -11,7 +11,7 @@ from fastapi import FastAPI, BackgroundTasks
 from pydantic import BaseModel
 
 from http_bridge import app as bridge_app  # นำ routes ของ http_bridge มาต่อ
-from ollama_agent import AIAgent
+from ollama_agent import AIAgent, failed_job
 from guardrail import guardrail
 import providers
 
@@ -55,15 +55,20 @@ async def agent_run(req: AgentRunRequest, background_tasks: BackgroundTasks):
     _agent_jobs[req.scan_id] = {"status": "running"}
 
     def _run():
+        def on_progress(partial: dict):
+            # ให้ /agent/status เห็น tool ที่จบแล้ว ระหว่างที่ summary ยังไม่กลับ
+            _agent_jobs[req.scan_id] = {"status": "running", "result": partial}
+
         try:
             result = agent.run_scan(
                 req.scan_id, req.targets, req.objective,
                 provider=req.provider, model=req.model,
+                on_progress=on_progress,
             )
             _agent_jobs[req.scan_id] = {"status": "done", "result": result}
         except Exception as e:
             logger.exception("agent run failed")
-            _agent_jobs[req.scan_id] = {"status": "error", "error": str(e)}
+            _agent_jobs[req.scan_id] = failed_job(_agent_jobs.get(req.scan_id), str(e))
 
     background_tasks.add_task(_run)
     return {"status": "started", "scan_id": req.scan_id}
