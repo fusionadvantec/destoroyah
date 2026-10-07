@@ -9,7 +9,7 @@ import pg from "pg";
 import scanRoutes    from "./routes/scans.js";
 import reportRoutes  from "./routes/reports.js";
 import monitorRoutes  from "./routes/monitor.js";
-import agenticRoutes  from "./routes/agentic.js";
+import agenticRoutes, { recoverOrphanedScans } from "./routes/agentic.js";
 import settingsRoutes from "./routes/settings.js";
 
 const app        = express();
@@ -84,6 +84,13 @@ await subscriber.subscribe("monitor:live", (message) => {
 io.on("connection", (socket) => {
   socket.on("subscribe", (scanId) => socket.join(`scan:${scanId}`));
 });
+
+// pipeline อยู่ใน process นี้เท่านั้น — scan ที่ค้างจาก process เก่าต้องเก็บกู้ก่อนรับงานใหม่
+try {
+  await recoverOrphanedScans();
+} catch (err) {
+  console.error("[db] orphan recovery failed:", err.message);
+}
 
 // ── Start ─────────────────────────────────────────────────
 httpServer.listen(process.env.PORT || 4000, () => {
