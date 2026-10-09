@@ -141,6 +141,10 @@ async def call_tool(req: CallToolRequest):
         result["raw_output"] = result["raw_output"][:3000]
 
         raw = result.get("raw_output", "") or ""
+        # exit ไม่เป็น 0 = tool ตาย/หมดเวลา — ยังคืน raw_output ให้ backend เก็บไว้
+        # แต่ห้ามบันทึก monitor เป็น success ไม่งั้นสแกนที่ถูกตัดจะดูเหมือนจบสมบูรณ์
+        exit_code = result.get("exit_code")
+        failed = isinstance(exit_code, int) and exit_code != 0
         _record_command({
             "id": str(uuid.uuid4()),
             "ts": _now_ms(),
@@ -148,11 +152,11 @@ async def call_tool(req: CallToolRequest):
             "tool": req.tool,
             "target": req.target,
             "flags": result.get("flags", req.flags),
-            "status": "success",
+            "status": "error" if failed else "success",
             "durationMs": _now_ms() - started,
             "outputLines": raw.count("\n") + 1 if raw else 0,
             "outputPreview": raw[:500],
-            "error": None,
+            "error": f"tool exit {exit_code}" if failed else None,
         })
         return result
     except KaliExecutionError as e:
