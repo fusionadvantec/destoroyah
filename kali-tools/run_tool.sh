@@ -41,17 +41,27 @@ if [ "$VALID" != "ok" ]; then
 fi
 
 # ── Parse flags — ใช้ character whitelist (ไม่ใช้ regex escaping) ─────────
-# charset ต้องตรงกับ kali_executor._FLAGS_ALLOWED (ครอบคลุม -p 80,443 / --level=3 / -w /path)
+# charset / ความยาวต้องตรงกับ tool_params.FLAGS_ALLOWED และ FLAGS_MAX_LEN (1024)
+# ถ้า flags ส่งมาแต่ไม่ผ่าน whitelist ต้องหยุด — ห้ามตัดทิ้งแล้วรันด้วยค่า default
+# การตรวจว่าทุก token เป็นพารามิเตอร์ของ tool (กันแอบใส่ target เพิ่ม) ทำที่
+# kali_executor ก่อนถึงสคริปต์นี้แล้ว
 FLAGS=$(echo "$ARGS" | python3 -c "
 import sys, json
 try:
     d = json.load(sys.stdin)
-    f = str(d.get('flags',''))
+    f = str(d.get('flags') or '')
     allowed = set('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 .,-_:/=')
-    print(f if len(f) <= 200 and all(c in allowed for c in f) else '', end='')
-except:
-    print('', end='')
-" 2>/dev/null || echo "")
+    if len(f) > 1024 or any(c not in allowed for c in f):
+        sys.exit(3)
+    print(f, end='')
+except SystemExit:
+    raise
+except Exception:
+    sys.exit(3)
+" 2>/dev/null) || {
+    echo '{"error":"invalid flags"}' >&2
+    exit 1
+}
 
 # ── Per-scan output dir ───────────────────────────────────
 SCAN_ID=$(echo "$ARGS" | python3 -c "
