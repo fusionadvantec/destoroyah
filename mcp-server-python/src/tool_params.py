@@ -221,3 +221,102 @@ def _is_true(v) -> bool:
     if isinstance(v, str):
         return v.strip().lower() in ("1", "true", "yes", "on")
     return bool(v)
+
+
+# charset ของ flag string ทั้งก้อน — ต้องตรงกับ run_tool.sh
+# (ค่าของ param ใช้ _VALUE_ALLOWED ซึ่งไม่มีช่องว่าง)
+# ความยาวต้องพอสำหรับทุก param ที่ build_flags ประกอบได้ (ค่าละไม่เกิน 100 ตัวอักษร)
+FLAGS_MAX_LEN = 1024
+FLAGS_ALLOWED = set(
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 .,-_:/= "
+)
+
+
+class FlagValidationError(ValueError):
+    """flags มี token ที่ไม่ได้อยู่ใน spec ของ tool — ห้ามส่งต่อไป Kali"""
+
+
+def normalize_flag_string(tool: str, flags: str | None) -> str:
+    """ตรวจ flag string แล้วคืนรูปแบบที่ normalize แล้ว
+
+    อนุญาตเฉพาะพารามิเตอร์ใน TOOL_PARAMS ของ tool นั้น
+    token ที่ไม่ใช่ flag (เช่น hostname / URL ที่ AI แอบใส่มา) ถูกปฏิเสธ
+    เพราะ run_tool.sh ส่ง $FLAGS แบบไม่ใส่ quote — nmap/whatweb จะสแกน
+    positional argument เพิ่มโดยไม่ผ่าน guardrail
+
+    flags ว่าง = ใช้ค่า default ของ tool (ไม่ถือว่าผิด)
+    """
+    if flags is None:
+        return ""
+    if not isinstance(flags, str):
+        raise FlagValidationError("flags ต้องเป็นข้อความ")
+    flags = flags.strip()
+    if not flags:
+        return ""
+    if len(flags) > FLAGS_MAX_LEN or any(c not in FLAGS_ALLOWED for c in flags):
+        raise FlagValidationError("flags มีตัวอักษรที่ไม่อนุญาตหรือยาวเกินกำหนด")
+
+    spec = TOOL_PARAMS.get(tool)
+    if not spec:
+        raise FlagValidationError(f"ไม่รู้จัก tool: {tool}")
+
+    tokens = flags.split()
+    i = 0
+    while i < len(tokens):
+        consumed = _consume_flag_token(tool, spec, tokens, i)
+        if consumed is None:
+            raise FlagValidationError(
+                "flags มีพารามิเตอร์ที่ไม่อนุญาต — ใส่ target เพิ่มใน flags ไม่ได้"
+            )
+        i = consumed
+    return " ".join(tokens)
+
+
+def _consume_flag_token(tool: str, spec: list[dict], tokens: list[str], i: int) -> int | None:
+    """คืน index ถัดไปถ้า token นี้เป็น flag ที่รู้จัก ไม่งั้น None"""
+    tok = tokens[i]
+
+    for p in spec:
+        if p.get("style") == "flag" and tok == p["flag"]:
+            return i + 1
+
+    for p in spec:
+        if p.get("style") != "attached":
+            continue
+        flag = p["flag"]
+        if tok.startswith(flag):
+            rest = tok[len(flag):]
+            if rest and rest in p.get("choices", []):
+                return i + 1
+
+    for p in spec:
+        if p.get("style") != "equals":
+            continue
+        prefix = p["flag"] + "="
+        if tok.startswith(prefix) and _param_value_ok(tool, p, tok[len(prefix):]):
+            return i + 1
+
+    for p in spec:
+        if p.get("style", "space") != "space" or tok != p["flag"]:
+            continue
+        if i + 1 >= len(tokens):
+            return None
+        if not _param_value_ok(tool, p, tokens[i + 1]):
+            return None
+        return i + 2
+
+    return None
+
+
+def _param_value_ok(tool: str, spec: dict, value: str) -> bool:
+    """ค่าที่ตามหลัง flag ต้องผ่าน whitelist และตรงชนิดของ param"""
+    if not value or value.startswith("-"):
+        return False
+    if not _value_is_safe(value):
+        return False
+    # gobuster ส่ง path จริงมาแล้ว (ไม่ใช่ alias common/big/small)
+    if tool == "gobuster" and spec["name"] == "wordlist":
+        return value in _GOBUSTER_WORDLISTS.values()
+    if spec["type"] == "enum":
+        return value in spec.get("choices", [])
+    return True
