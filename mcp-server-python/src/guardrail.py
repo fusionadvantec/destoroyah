@@ -71,11 +71,44 @@ class TargetGuardrail:
 
         หมายเหตุ: การตัด port ออกไม่ได้ทำให้ AI เปลี่ยน host ได้ — host ยังต้องตรง
         allowlist อยู่ดี เป็นแค่การ normalize ให้ 'host:80' กับ 'host' ถือว่าตัวเดียวกัน
+
+        IP CIDR ที่ไม่มี scheme (เช่น 10.0.0.5/24) ต้องคงไว้ทั้งสตริง
+        nmap ถือว่า /prefix คือการสแกนทั้งวง ไม่ใช่ path
+        ถ้าตัดเหลือแค่ host จะไปตรงกับ allowlist ของ IP เดียว แล้วสแกนกว้างกว่าที่ user อนุญาต
         """
-        t = re.sub(r"^https?://", "", target.strip())
+        raw = target.strip()
+        has_scheme = raw.lower().startswith("http://") or raw.lower().startswith("https://")
+        t = re.sub(r"^https?://", "", raw)
+        if not has_scheme and self._has_ip_cidr_suffix(t):
+            return t.lower()
         t = t.split("/")[0]
         t = self._strip_port(t)
         return t.lower()
+
+    def _has_ip_cidr_suffix(self, value: str) -> bool:
+        """True เมื่อค่าเป็น IP (หรือ IP:port) ตามด้วย /prefix ที่ขึ้นต้นด้วยตัวเลข"""
+        slash = value.find("/")
+        if slash <= 0:
+            return False
+        right = value[slash + 1:]
+        if not right or not right[0].isdigit():
+            return False
+        return self._ip_token(value[:slash]) is not None
+
+    def _ip_token(self, value: str) -> str | None:
+        """คืน IP ถ้า value เป็น IPv4/IPv6 หรือ IPv4:port หรือ [IPv6]"""
+        candidate = value
+        if candidate.startswith("[") and "]" in candidate:
+            candidate = candidate[1:candidate.index("]")]
+        elif candidate.count(":") == 1:
+            host, port = candidate.rsplit(":", 1)
+            if port.isdigit():
+                candidate = host
+        try:
+            ipaddress.ip_address(candidate)
+        except ValueError:
+            return None
+        return candidate
 
     def _strip_port(self, host: str) -> str:
         """ตัด :port ท้าย host ออก โดยไม่พังกรณี IPv6"""
