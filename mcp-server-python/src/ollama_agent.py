@@ -33,6 +33,25 @@ BRIDGE_URL = "http://localhost:8088"
 MAX_TOOLS = 6  # จำกัดจำนวน tool ต่อ scan — กัน AI เลือกเยอะเกินจนรันนาน
 
 
+def locked_targets(targets: list | None) -> list[str]:
+    """คืนทุก target ที่ user ส่งมา ตามลำดับเดิม
+
+    AI เลือก เพิ่ม หรือตัด target ไม่ได้ — ค่าที่ user ให้มาต้องถูกรันครบ
+    ข้ามค่าที่ไม่ได้เป็น string, ค่าว่าง และตัวซ้ำ
+    """
+    seen: set[str] = set()
+    locked: list[str] = []
+    for raw in targets or []:
+        if not isinstance(raw, str):
+            continue
+        target = raw.strip()
+        if not target or target in seen:
+            continue
+        seen.add(target)
+        locked.append(target)
+    return locked
+
+
 class AIAgent:
     def __init__(self, bridge_url: str = BRIDGE_URL):
         self.bridge_url = bridge_url
@@ -101,7 +120,8 @@ RULES:
 7. Do NOT choose the target — it is already fixed by the user.
 
 Objective: {objective}
-Target (fixed): {', '.join(targets)}"""
+Locked targets (fixed by the user — you cannot add, drop, or change them;
+every tool you pick is executed against EACH of these targets): {', '.join(targets)}"""
 
         resp = client.chat.completions.create(
             model=model,
@@ -206,9 +226,14 @@ Be concise and factual. Base the summary ONLY on the provided tool output — do
 
         คืน dict รวม final_message, tool_calls, planned, usage (token), provider info
         """
+        # ทุก target ที่ user ส่งมาต้องถูกรัน — AI เลือกไม่ได้ และห้ามเหลือแค่ตัวแรก
+        targets = locked_targets(targets)
+        if not targets:
+            raise ValueError("no targets")
+
         client, cfg = providers.build_client(provider, model)
         model_name = cfg["model"]
-        logger.info(f"[agent] provider={cfg['provider']} model={model_name}")
+        logger.info(f"[agent] provider={cfg['provider']} model={model_name} targets={targets}")
 
         schemas = self._get_tool_schemas()
         valid_names = {
@@ -222,9 +247,6 @@ Be concise and factual. Base the summary ONLY on the provided tool output — do
         plan, plan_usage = self._plan(client, model_name, tool_catalog, valid_names, targets, objective)
         logger.info(f"[agent] plan: {plan}")
 
-        # target ถูกล็อกที่ตัวแรกเสมอ — AI เลือกไม่ได้
-        target = targets[0]
-
         # ── EXECUTE ───────────────────────────────────────────
         tool_call_log: list[dict] = []
         reg_args = {"scan_id": scan_id, "targets": targets}
@@ -233,22 +255,43 @@ Be concise and factual. Base the summary ONLY on the provided tool output — do
 
         for item in plan:
             fn_name = item["name"]
-            # บังคับ scan_id + target เสมอ — AI กำหนดไม่ได้ ; params มาจาก AI แต่ validate ที่ bridge
-            fn_args = {"scan_id": scan_id, "target": target, "params": item.get("params", {})}
-            result = self._execute_tool_call(fn_name, fn_args)
-            tool_call_log.append({
-                "tool": fn_name,
-                "args": fn_args,
-                "params": item.get("params", {}),
-                # applied_flags มาจาก bridge หลัง validate (อาจตัด param ที่ผิดออก)
-                "applied_flags": result.get("flags", "") if isinstance(result, dict) else "",
-                "result": result,
-            })
+            params = item.get("params", {})
+            # tool ชุดเดียวกันรันกับทุก target ที่ user ล็อกไว้ — ไม่ใช่แค่ targets[0]
+            for target in targets:
+                # บังคับ scan_id + target เสมอ — AI กำหนดไม่ได้ ; params มาจาก AI แต่ validate ที่ bridge
+                fn_args = {"scan_id": scan_id, "target": target, "params": params}
+                try:
+                    result = self._execute_tool_call(fn_name, fn_args)
+                except Exception as e:
+                    # tool ตัวนี้พังต้องไม่ทิ้งผลของ tool ที่รันไปแล้ว
+                    logger.exception(f"[agent] tool {fn_name} on {target} failed")
+                    result = {"error": True, "message": str(e)}
+                tool_call_log.append({
+                    "tool": fn_name,
+                    "args": fn_args,
+                    "params": params,
+                    # applied_flags มาจาก bridge หลัง validate (อาจตัด param ที่ผิดออก)
+                    "applied_flags": result.get("flags", "") if isinstance(result, dict) else "",
+                    "result": result,
+                })
 
         # ── SUMMARY ───────────────────────────────────────────
+        # summary พังได้ (timeout, context, provider error) แต่ผล tool ต้องไม่หาย
+        # backend จะ persist ก็ต่อเมื่อ run_scan คืนค่าได้ — ถ้าโยน exception ที่นี่
+        # job จะเป็น error และ raw output ที่รันไปแล้วไม่ถูกเขียนลง DB
         scan_results = [tc for tc in tool_call_log if tc["tool"] != "register_scan"]
-        final_message, sum_usage = self._summarize(client, model_name, targets, objective, scan_results)
-        logger.info("[agent] scan completed — summary generated")
+        try:
+            final_message, sum_usage = self._summarize(
+                client, model_name, targets, objective, scan_results
+            )
+            logger.info("[agent] scan completed — summary generated")
+        except Exception as e:
+            logger.exception("[agent] summary failed; returning tool results anyway")
+            final_message = (
+                "เครื่องมือสแกนทำงานเสร็จแล้ว แต่สร้างสรุปจาก AI ไม่ได้ "
+                f"({type(e).__name__}). ดู raw output ของแต่ละ tool ได้ตามปกติ"
+            )
+            sum_usage = {}
 
         usage = _merge_usage(plan_usage, sum_usage)
 
