@@ -199,7 +199,7 @@ def _validate_target_format(target: str) -> bool:
         return False
 
     forbidden = [
-        ";", "|", "&", "`", "$",
+        ";", "|", "`", "$",
         "(", ")", "<", ">", "!",
         "\n", "\r", "'", '"', "\\"
     ]
@@ -211,7 +211,7 @@ def _validate_target_format(target: str) -> bool:
     allowed = set(
         "abcdefghijklmnopqrstuvwxyz"
         "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-        "0123456789.-_:/[]@"
+        "0123456789.-_:/[]@?=&%+"
     )
 
     clean = (
@@ -266,10 +266,10 @@ VALID=$(echo "$TARGET" | python3 -c "
 import sys
 t = sys.stdin.read().strip()
 
-bad = set(';|&`\$()<>!\n\r' + chr(39) + chr(34) + chr(92))
+bad = set(';|`\$()<>!\n\r' + chr(39) + chr(34) + chr(92))
 
 allowed = set(
-'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_:/[]@'
+'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_:/[]@?=&%+'
 )
 
 clean = (
