@@ -15,10 +15,13 @@ class KaliExecutionError(Exception):
 def _validate_target_format(target: str) -> bool:
     if not isinstance(target, str) or len(target) > 500:
         return False
-    for ch in [';', '|', '&', '`', '$', '(', ')', '<', '>', '!', '\n', '\r', "'", '"', '\\']:
+    # `& ? = % +` ต้องผ่านได้ — sqlmap/nikto ใช้ URL ที่มี query string (เช่น ?id=1&x=2)
+    # target ถูกส่งแบบ quoted เสมอ จึงไม่กลายเป็น shell metacharacter
+    # `; | \` $ ( ) < > !` quote และ backslash ยังถูกปฏิเสธ
+    for ch in [';', '|', '`', '$', '(', ')', '<', '>', '!', '\n', '\r', "'", '"', '\\']:
         if ch in target:
             return False
-    allowed = set('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_:/[]@')
+    allowed = set('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_:/[]@?=&%+')
     clean = target
     if clean.startswith('https://') or clean.startswith('http://'):
         clean = clean.split('://', 1)[1]
