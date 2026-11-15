@@ -9,7 +9,7 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 import pytest  # noqa: E402
-from tool_params import build_flags, all_tool_params, TOOL_PARAMS  # noqa: E402
+from tool_params import build_flags, all_tool_params, TOOL_PARAMS, flags_are_allowed  # noqa: E402
 
 
 # ─── optional behavior: ไม่ได้เลือก = ตัดทิ้ง ────────────────
@@ -126,6 +126,65 @@ def test_unknown_tool_reports_error():
 # ─── spec integrity ──────────────────────────────────────────
 def test_all_six_tools_have_specs():
     assert set(TOOL_PARAMS.keys()) == {"nmap", "nikto", "gobuster", "sqlmap", "whatweb", "dnsrecon"}
+
+
+# ─── flag allowlist: กันตัวเลือกที่ขยายเป้าหมาย ───────────────
+INTENSITY_PRESETS = ["-sV --open -T1", "-sV --open -T3", "-sV -sC -A --open -T4"]
+
+
+def test_intensity_presets_pass_allowlist():
+    for flags in INTENSITY_PRESETS:
+        ok, reason = flags_are_allowed("nmap", flags)
+        assert ok, reason
+
+
+def test_build_flags_output_always_passes_allowlist():
+    cases = {
+        "nmap": {"-sV": True, "-sC": True, "-A": True, "-O": True, "-Pn": True,
+                 "--open": True, "-p": "1" * 100, "--top-ports": "9" * 100, "-T": "3"},
+        "nikto": {"-ssl": True, "-nossl": True, "-port": "443", "-Tuning": "1234abc", "-maxtime": "120s"},
+        "gobuster": {"-x": "php,html,txt", "-t": "10", "-s": "200,204,301,302",
+                     "-k": True, "wordlist": "big"},
+        "sqlmap": {"--level": "5", "--risk": "3", "-p": "id", "--technique": "BEUSTQ",
+                   "--dbs": True, "--tables": True},
+        "whatweb": {"-a": "3", "-v": True},
+        "dnsrecon": {"-t": "axfr", "-a": True},
+    }
+    for tool, params in cases.items():
+        flags, _applied, errors = build_flags(tool, params)
+        assert errors == [], errors
+        assert len(flags) <= 800
+        ok, reason = flags_are_allowed(tool, flags)
+        assert ok, f"{tool}: {reason} ({flags})"
+
+
+def test_empty_flags_are_allowed():
+    ok, reason = flags_are_allowed("nmap", "")
+    assert ok, reason
+    ok, reason = flags_are_allowed("nmap", None)
+    assert ok, reason
+
+
+def test_nmap_random_and_list_targets_are_rejected():
+    for flags in ["-iR 1000", "-sV -iR 5", "-iL /etc/hosts", "--input-filename /etc/hosts",
+                  "--random-targets 10", "--script=vuln", "-p --script"]:
+        ok, _reason = flags_are_allowed("nmap", flags)
+        assert not ok, flags
+
+
+def test_value_that_looks_like_a_flag_is_rejected():
+    ok, _reason = flags_are_allowed("sqlmap", "-p --os-shell")
+    assert not ok
+
+
+def test_gobuster_rejects_arbitrary_wordlist_path():
+    ok, _reason = flags_are_allowed("gobuster", "-w /etc/passwd")
+    assert not ok
+
+
+def test_shell_metacharacters_in_flags_rejected():
+    ok, _reason = flags_are_allowed("nmap", "-p 80;id")
+    assert not ok
 
 
 def test_every_param_has_required_fields():

@@ -40,6 +40,16 @@ def _value_is_safe(value: str) -> bool:
     return all(c in _VALUE_ALLOWED for c in value)
 
 
+# ความยาวรวมของ flag string ที่รับได้ — ต้องพอสำหรับทุก param ที่ spec อนุญาต
+# (ค่าละไม่เกิน 100 ตัว) และต้องตรงกับเพดานใน run_tool.sh
+_MAX_FLAGS_LEN = 800
+
+# อักขระที่อนุญาตทั้งสตริง flags (ตัวคั่นคือ space) — ไม่มี shell metacharacter
+_FLAGS_CHARS = set(
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 .,-_:/="
+)
+
+
 # ─── Parameter definitions ต่อ tool ──────────────────────────
 TOOL_PARAMS: dict[str, list[dict]] = {
     "nmap": [
@@ -213,6 +223,99 @@ def _render(p: dict, value: str) -> list[str]:
         return [f"{flag}={value}"]
     # default: space
     return [flag, value]
+
+
+def flags_are_allowed(tool: str, flags: str) -> tuple[bool, str]:
+    """ตรวจ flag string ว่าประกอบจาก spec ของ tool นั้นเท่านั้น
+
+    ใช้กับทั้ง flags ที่ build_flags() สร้าง และ flags ดิบจาก caller เดิม
+    (intensity preset / Claude Desktop) — กันตัวเลือกที่ขยายเป้าหมาย เช่น
+    nmap -iR (สุ่ม host) หรือ -iL (อ่านรายการ host จากไฟล์)
+
+    คืน (ok, reason). สตริงว่าง = ใช้ค่า default ของ tool ถือว่าผ่าน
+    """
+    if flags is None:
+        return True, ""
+    if not isinstance(flags, str):
+        return False, "flags must be a string"
+    flags = flags.strip()
+    if flags == "":
+        return True, ""
+    if len(flags) > _MAX_FLAGS_LEN:
+        return False, "flags too long"
+    if any(c not in _FLAGS_CHARS for c in flags):
+        return False, "flags contain invalid characters"
+
+    spec = TOOL_PARAMS.get(tool)
+    if not spec:
+        return False, f"unknown tool: {tool}"
+
+    bools: set[str] = set()
+    # flag -> None (ค่าอะไรก็ได้ที่ปลอดภัย) | set (enum) | "wordlist"
+    value_flags: dict[str, set[str] | str | None] = {}
+    attached: list[tuple[str, set[str]]] = []
+    equals: list[tuple[str, set[str] | None]] = []
+
+    for p in spec:
+        style = p.get("style", "space")
+        flag = p["flag"]
+        if style == "flag":
+            bools.add(flag)
+        elif style == "attached":
+            attached.append((flag, set(p.get("choices", []))))
+        elif style == "equals":
+            choices = set(p["choices"]) if p["type"] == "enum" else None
+            equals.append((flag + "=", choices))
+        elif tool == "gobuster" and p["name"] == "wordlist":
+            value_flags[flag] = "wordlist"
+        elif p["type"] == "enum":
+            value_flags[flag] = set(p.get("choices", []))
+        else:
+            value_flags[flag] = None
+
+    tokens = flags.split(" ")
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        if tok == "":
+            return False, "invalid spacing"
+        if tok in bools:
+            i += 1
+            continue
+        if tok in value_flags:
+            if i + 1 >= len(tokens):
+                return False, f"missing value for {tok}"
+            val = tokens[i + 1]
+            # ค่าที่ขึ้นต้นด้วย - จะกลายเป็นอีก flag ตอน shell word-split
+            if val.startswith("-") or not _value_is_safe(val):
+                return False, f"invalid value for {tok}"
+            rule = value_flags[tok]
+            if rule == "wordlist":
+                if val not in _GOBUSTER_WORDLISTS.values():
+                    return False, "wordlist path not allowed"
+            elif isinstance(rule, set) and val not in rule:
+                return False, f"invalid value for {tok}"
+            i += 2
+            continue
+        matched = False
+        for prefix, choices in attached:
+            if tok.startswith(prefix) and tok[len(prefix):] in choices:
+                matched = True
+                break
+        if not matched:
+            for prefix, choices in equals:
+                if tok.startswith(prefix):
+                    val = tok[len(prefix):]
+                    if not val or not _value_is_safe(val):
+                        return False, f"invalid value in {tok}"
+                    if choices is not None and val not in choices:
+                        return False, f"invalid value in {tok}"
+                    matched = True
+                    break
+        if not matched:
+            return False, f"flag not allowed: {tok}"
+        i += 1
+    return True, ""
 
 
 def _is_true(v) -> bool:

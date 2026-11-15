@@ -1,8 +1,9 @@
 # src/kali_executor.py
 import json
 import re
-import docker
-from docker.errors import NotFound, APIError
+
+from guardrail import is_network_target
+from tool_params import flags_are_allowed
 
 ALLOWED_TOOLS = {"nmap", "nikto", "gobuster", "sqlmap", "whatweb", "dnsrecon"}
 KALI_CONTAINER_NAME = "pentestai-kali"
@@ -15,35 +16,36 @@ class KaliExecutionError(Exception):
 def _validate_target_format(target: str) -> bool:
     if not isinstance(target, str) or len(target) > 500:
         return False
+    # '&' ยังห้าม — เป็น shell metacharacter ถ้า target หลุดไปแบบไม่ใส่ quote
+    # query string ที่รองรับคือ ? = % + (เช่น http://example.com/item?id=1)
     for ch in [';', '|', '&', '`', '$', '(', ')', '<', '>', '!', '\n', '\r', "'", '"', '\\']:
         if ch in target:
             return False
-    allowed = set('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_:/[]@')
+    allowed = set('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_:/[]@?=%+')
     clean = target
     if clean.startswith('https://') or clean.startswith('http://'):
         clean = clean.split('://', 1)[1]
     return len(clean) > 0 and all(c in allowed for c in clean)
 
 
-# charset ที่อนุญาตใน flags string — ใช้ whitelist ไม่ใช้ regex (ตาม CLAUDE.md)
-# ครอบคลุมสิ่งที่ 6 tools ต้องใช้ (เช่น -p 80,443 / --level=3 / -w /path/list.txt)
-# ไม่มี shell metacharacter ใดๆ (; | & ` $ ( ) < > ! quote backslash space-splitting ปลอดภัย)
-_FLAGS_ALLOWED = set(
-    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 .,-_:/="
-)
+def _validate_flags(tool: str, flags: str) -> str:
+    """คืน flags ถ้าตรง spec ของ tool นั้น
 
-
-def _validate_flags(flags: str) -> str:
-    """คืน flags ถ้าปลอดภัย (อยู่ใน whitelist และไม่ยาวเกิน) ไม่งั้นคืน '' """
+    ถ้าไม่ผ่าน ต้องโยน error — ห้ามคืนสตริงว่างแล้วให้ tool รันด้วยค่า default
+    เพราะผู้ใช้/AI จะได้ผลสแกนคนละชุดกับที่ขอ โดยไม่มีสัญญาณว่า flag ถูกทิ้ง
+    """
     if not flags:
         return ""
-    if len(flags) <= 200 and all(c in _FLAGS_ALLOWED for c in flags):
-        return flags
-    return ""
+    ok, reason = flags_are_allowed(tool, flags)
+    if not ok:
+        raise KaliExecutionError(f"Invalid flags for {tool}: {reason}")
+    return flags
 
 
 class KaliExecutor:
     def __init__(self, docker_host=None):
+        # import ตอนใช้จริง เพื่อให้ทดสอบตัว validate ได้โดยไม่ต้องมี docker SDK
+        import docker
         self.client = docker.from_env() if not docker_host else docker.DockerClient(base_url=docker_host)
 
     def run_tool(self, tool: str, target: str, flags: str = "", scan_id: str = "default") -> dict:
@@ -53,9 +55,16 @@ class KaliExecutor:
         if not _validate_target_format(target):
             raise KaliExecutionError(f"Invalid target format: {target}")
 
-        safe_flags = _validate_flags(flags)
+        # กัน host/prefix ที่ guardrail มองเป็น host เดียว แต่ nmap สแกนทั้งวง
+        if is_network_target(target):
+            raise KaliExecutionError(
+                f"Invalid target format: network range is not allowed ({target})"
+            )
+
+        safe_flags = _validate_flags(tool, flags)
 
         try:
+            from docker.errors import NotFound
             container = self.client.containers.get(KALI_CONTAINER_NAME)
         except NotFound:
             raise KaliExecutionError(f"Kali container '{KALI_CONTAINER_NAME}' not found")
