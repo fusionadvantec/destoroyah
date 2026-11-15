@@ -27,7 +27,7 @@ VALID=$(echo "$TARGET" | python3 -c "
 import sys
 t = sys.stdin.read().strip()
 bad = set(';|&\`\$()<>!\n\r\x27\x22\\\\')
-allowed = set('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_:/[]@')
+allowed = set('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_:/[]@?=%+')
 clean = t.replace('https://','').replace('http://','')
 if t and not any(c in bad for c in t) and all(c in allowed for c in clean) and len(clean) > 0:
     print('ok')
@@ -41,17 +41,36 @@ if [ "$VALID" != "ok" ]; then
 fi
 
 # ── Parse flags — ใช้ character whitelist (ไม่ใช้ regex escaping) ─────────
-# charset ต้องตรงกับ kali_executor._FLAGS_ALLOWED (ครอบคลุม -p 80,443 / --level=3 / -w /path)
+# เพดานความยาวต้องไม่ต่ำกว่า tool_params._MAX_FLAGS_LEN
+# flag ที่ไม่ผ่านต้องไม่ถูกทำให้ว่างแล้วไปรันต่อ (nmap จะตกไปใช้ default คนละชุด)
+# และต้องปฏิเสธ flag ที่ขยายเป้าหมาย (-iR สุ่ม host, -iL อ่านไฟล์รายชื่อ)
 FLAGS=$(echo "$ARGS" | python3 -c "
 import sys, json
 try:
     d = json.load(sys.stdin)
-    f = str(d.get('flags',''))
-    allowed = set('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 .,-_:/=')
-    print(f if len(f) <= 200 and all(c in allowed for c in f) else '', end='')
-except:
+    f = str(d.get('flags') or '')
+except Exception:
+    print('__INVALID_FLAGS__', end='')
+    sys.exit(0)
+allowed = set('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 .,-_:/=')
+banned = {'-iR', '-iL', '--random-targets', '--input-filename', '--script'}
+if not f:
     print('', end='')
-" 2>/dev/null || echo "")
+elif len(f) > 800 or any(c not in allowed for c in f):
+    print('__INVALID_FLAGS__', end='')
+else:
+    bad = False
+    for t in f.split(' '):
+        if t == '' or t in banned or t.startswith('--script='):
+            bad = True
+            break
+    print('__INVALID_FLAGS__' if bad else f, end='')
+" 2>/dev/null || echo "__INVALID_FLAGS__")
+
+if [ "$FLAGS" = "__INVALID_FLAGS__" ]; then
+    echo '{"error":"invalid flags"}' >&2
+    exit 1
+fi
 
 # ── Per-scan output dir ───────────────────────────────────
 SCAN_ID=$(echo "$ARGS" | python3 -c "
@@ -81,6 +100,21 @@ NET_TIMEOUT=180
 # optional param ที่ไม่ได้เลือก → FLAGS ว่าง → รัน command แบบ default ปกติ
 case "$TOOL" in
     nmap)
+        # host/prefixlen (example.com/0) คือการสแกนทั้งวง — normalize ฝั่ง guardrail
+        # ตัด /prefix ทิ้งก่อนเทียบ จึงต้องกันซ้ำที่นี่ก่อนส่งให้ nmap
+        NMAP_SCOPE=$(printf '%s' "$TARGET" | python3 -c "
+import sys
+t = sys.stdin.read().strip()
+if '://' in t or '/' not in t:
+    print('ok')
+else:
+    left, right = t.split('/', 1)
+    print('bad' if left and right.isdigit() else 'ok')
+" 2>/dev/null || echo "bad")
+        if [ "$NMAP_SCOPE" != "ok" ]; then
+            echo '{"error":"nmap network range is not allowed"}' >&2
+            exit 1
+        fi
         # ถ้า user/AI ไม่ระบุ flags เลย ใช้ default recon
         FLAGS="${FLAGS:--sV --open -T3}"
         timeout ${NET_TIMEOUT}s nmap $FLAGS "$TARGET" -oX "$OUTDIR/nmap.xml" 2>&1 || true

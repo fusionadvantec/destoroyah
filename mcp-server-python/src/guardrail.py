@@ -51,6 +51,14 @@ class TargetGuardrail:
         if session.is_expired():
             return False, f"Scan session {scan_id} หมดอายุแล้ว (เกิน {session.ttl_seconds}s)"
 
+        # host/prefix (เช่น example.com/0) ถูก normalize เหลือแค่ host แล้วจะตรง allowlist
+        # แต่ nmap ยังได้รับสตริงดิบ และตีความ /prefix เป็นการสแกนทั้งวง — ต้องปฏิเสธก่อน
+        if is_network_target(target):
+            return False, (
+                f"Target '{target}' เป็น network range (CIDR) — "
+                f"อนุญาตเฉพาะ host เดี่ยวที่ตรง allowlist"
+            )
+
         # เทียบแบบ normalized ทั้งสองฝั่ง — allowed_targets ถูก normalize ตอน register แล้ว
         # (ตัด http:// / :port / path ออก) จึงต้อง normalize target ขาเข้าด้วยให้ host ตรงกัน
         # เช่น 'http://scanme.nmap.org' -> 'scanme.nmap.org' ตรงกับ allowlist
@@ -121,6 +129,22 @@ class TargetGuardrail:
         for sid in expired:
             del self._sessions[sid]
         return len(expired)
+
+
+def is_network_target(target: str) -> bool:
+    """True เมื่อ target เป็น host/prefixlen ที่ nmap สแกนเป็นทั้งเครือข่าย
+
+    การ normalize ตัดท่อนหลัง '/' ทิ้งก่อนเทียบ allowlist ดังนั้น 'example.com/0'
+    จะกลายเป็น 'example.com' แล้วผ่านทั้งที่ nmap สแกนทุกที่อยู่
+    URL ที่มี scheme (http://host/path) ไม่ใช่รูปแบบ CIDR ของ nmap — ไม่ถือว่าใช่
+    """
+    if not isinstance(target, str):
+        return False
+    t = target.strip()
+    if "://" in t or "/" not in t:
+        return False
+    left, right = t.split("/", 1)
+    return bool(left) and right.isdigit()
 
 
 # Singleton instance ใช้ร่วมกันทั้งโปรเซส
