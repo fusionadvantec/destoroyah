@@ -1,6 +1,7 @@
 import { Router } from "express";
 import { db, redis } from "../index.js";
 import { randomUUID } from "crypto";
+import { publishScanEvent } from "../scanEvents.js";
 
 const router = Router();
 
@@ -66,8 +67,7 @@ router.get("/:id/outputs", async (req, res) => {
 
 // ─── Scan Pipeline ────────────────────────────────────────
 async function runScanPipeline(scanId, { targets, tools, intensity, params = {} }) {
-  const publish = (event, data) =>
-    redis.publish(`scan:${scanId}`, JSON.stringify({ event, ...data }));
+  const publish = (event, data) => publishScanEvent(redis, scanId, event, data);
 
   try {
     await db.query("UPDATE scans SET status='running', started_at=NOW() WHERE id=$1", [scanId]);

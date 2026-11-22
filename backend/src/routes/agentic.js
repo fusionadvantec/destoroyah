@@ -3,6 +3,7 @@ import { Router } from "express";
 import { db, redis } from "../index.js";
 import { randomUUID } from "crypto";
 import { getSettings } from "./settings.js";
+import { publishScanEvent } from "../scanEvents.js";
 
 const router = Router();
 const MCP_PYTHON_URL = process.env.MCP_PYTHON_URL || "http://mcp-python:8088";
@@ -66,8 +67,7 @@ router.get("/status/:scanId", async (req, res) => {
 });
 
 async function runAgenticPipeline(scanId, targets, objective, ai = {}) {
-  const publish = (event, data) =>
-    redis.publish(`scan:${scanId}`, JSON.stringify({ event, ...data }));
+  const publish = (event, data) => publishScanEvent(redis, scanId, event, data);
 
   try {
     await db.query("UPDATE scans SET status='running', started_at=NOW() WHERE id=$1", [scanId]);
