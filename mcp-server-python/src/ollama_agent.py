@@ -246,9 +246,22 @@ Be concise and factual. Base the summary ONLY on the provided tool output — do
             })
 
         # ── SUMMARY ───────────────────────────────────────────
+        # สรุปผลเป็นขั้นตอนเสริมหลังเครื่องมือรันจบแล้ว ผลดิบอยู่ใน tool_call_log เท่านั้น
+        # (ไฟล์ใน Kali ถูกลบแล้ว) ถ้า call นี้ล้ม — context เต็ม, Ollama หลุด, choices ว่าง —
+        # ต้องยังคืน tool_calls ให้ backend บันทึก ไม่งั้น scan ทั้งก้อนกลายเป็น error และผลหาย
         scan_results = [tc for tc in tool_call_log if tc["tool"] != "register_scan"]
-        final_message, sum_usage = self._summarize(client, model_name, targets, objective, scan_results)
-        logger.info("[agent] scan completed — summary generated")
+        try:
+            final_message, sum_usage = self._summarize(
+                client, model_name, targets, objective, scan_results
+            )
+            logger.info("[agent] scan completed — summary generated")
+        except Exception:
+            logger.exception("[agent] summary failed after tools finished; returning tool results")
+            final_message = (
+                "สแกนเครื่องมือเสร็จแล้ว แต่สรุปผลด้วย AI ไม่สำเร็จ "
+                "ผลดิบของแต่ละเครื่องมือถูกบันทึกไว้แล้ว"
+            )
+            sum_usage = {}
 
         usage = _merge_usage(plan_usage, sum_usage)
 
