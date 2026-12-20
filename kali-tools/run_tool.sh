@@ -95,7 +95,13 @@ case "$TOOL" in
         if [[ "$FLAGS" != *"-w"* ]]; then
             FLAGS="$FLAGS -w /usr/share/dirb/wordlists/common.txt"
         fi
-        timeout ${NET_TIMEOUT}s gobuster dir -u "$TARGET" $FLAGS -o "$OUTDIR/gobuster.txt" -q --no-error 2>&1 || true
+        # gobuster 3 ตั้ง -b 404 เป็นค่าเริ่มต้น และปฏิเสธเมื่อใช้คู่กับ -s
+        # ถ้าไม่ล้าง blacklist การตั้ง status codes จาก UI/AI จะไม่เริ่มสแกนเลย
+        GOBUSTER_BLACKLIST=()
+        if [[ "$FLAGS" == *"-s"* ]] || [[ "$FLAGS" == *"--status-codes"* ]]; then
+            GOBUSTER_BLACKLIST=(-b "")
+        fi
+        timeout ${NET_TIMEOUT}s gobuster dir -u "$TARGET" $FLAGS "${GOBUSTER_BLACKLIST[@]}" -o "$OUTDIR/gobuster.txt" -q --no-error 2>&1 || true
         cat "$OUTDIR/gobuster.txt" 2>/dev/null || echo "no results"
         ;;
     sqlmap)
