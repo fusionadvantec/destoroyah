@@ -72,7 +72,9 @@ class TargetGuardrail:
         หมายเหตุ: การตัด port ออกไม่ได้ทำให้ AI เปลี่ยน host ได้ — host ยังต้องตรง
         allowlist อยู่ดี เป็นแค่การ normalize ให้ 'host:80' กับ 'host' ถือว่าตัวเดียวกัน
         """
-        t = re.sub(r"^https?://", "", target.strip())
+        # ต้องตัด scheme แบบไม่สนตัวพิมพ์ — ถ้าเหลือ "HTTP://host" ไว้ split("/") จะได้ "HTTP:"
+        # ทำให้ทุก URL ที่ขึ้นต้นด้วย HTTP:// ถูกมองว่าเป็น host เดียวกัน และหลุด allowlist
+        t = re.sub(r"^https?://", "", target.strip(), flags=re.IGNORECASE)
         t = t.split("/")[0]
         t = self._strip_port(t)
         return t.lower()
