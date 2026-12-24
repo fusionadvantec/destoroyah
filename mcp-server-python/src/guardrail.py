@@ -36,7 +36,13 @@ class TargetGuardrail:
 
     def register_scan(self, scan_id: str, targets: list[str]) -> None:
         """เรียกตอน user สร้าง scan ใหม่ — ล็อก target ที่อนุญาตไว้"""
-        cleaned = [self._normalize(t) for t in targets]
+        cleaned = []
+        for t in targets:
+            host = self._normalize(t)
+            # ข้าม host ว่าง — target อย่าง '/admin', '//host', 'http:///' จะถูกตัดเหลือ ''
+            # ถ้าเก็บ '' ใน allowlist แล้ว target อื่นที่ normalize เป็น '' จะผ่านได้ทั้งหมด
+            if host:
+                cleaned.append(host)
         self._sessions[scan_id] = ScanSession(scan_id=scan_id, allowed_targets=cleaned)
 
     def validate_target(self, scan_id: str, target: str) -> tuple[bool, str]:
@@ -56,8 +62,15 @@ class TargetGuardrail:
         # เช่น 'http://scanme.nmap.org' -> 'scanme.nmap.org' ตรงกับ allowlist
         # หมายเหตุ: ยังเป็น exact host match — AI เปลี่ยน/เพิ่ม host เองไม่ได้ (guardrail ไม่อ่อนลง)
         normalized = self._normalize(target)
+        # ห้ามให้ host ว่าง match กันเอง — ไม่เช่นนั้น '/x' กับ '//evil' จะถือว่าเป็นเป้าเดียวกัน
+        if not normalized:
+            return False, (
+                f"Target '{target}' ไม่มี host ที่ใช้ตรวจ allowlist ได้"
+            )
 
         for allowed in session.allowed_targets:
+            if not allowed:
+                continue
             if self._target_matches(normalized, allowed):
                 return True, "ok"
 
