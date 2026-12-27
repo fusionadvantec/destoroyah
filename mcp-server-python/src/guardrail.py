@@ -36,7 +36,14 @@ class TargetGuardrail:
 
     def register_scan(self, scan_id: str, targets: list[str]) -> None:
         """เรียกตอน user สร้าง scan ใหม่ — ล็อก target ที่อนุญาตไว้"""
-        cleaned = [self._normalize(t) for t in targets]
+        cleaned = []
+        for t in targets:
+            host = self._normalize(t)
+            # ตัด target ที่ normalize แล้วเหลือแค่ scheme เช่น 'http:' / 'ftp:'
+            # ไม่เช่นนั้น 'http:/a.example' กับ 'http:/b.example' จะกลายเป็น allowlist เดียวกัน
+            if self._is_scheme_only_host(host):
+                continue
+            cleaned.append(host)
         self._sessions[scan_id] = ScanSession(scan_id=scan_id, allowed_targets=cleaned)
 
     def validate_target(self, scan_id: str, target: str) -> tuple[bool, str]:
@@ -57,6 +64,12 @@ class TargetGuardrail:
         # หมายเหตุ: ยังเป็น exact host match — AI เปลี่ยน/เพิ่ม host เองไม่ได้ (guardrail ไม่อ่อนลง)
         normalized = self._normalize(target)
 
+        # ปฏิเสธทันทีถ้าเหลือแค่ scheme — กันไม่ให้ 'http:' ใน allowlist จับคู่ข้าม host
+        if self._is_scheme_only_host(normalized):
+            return False, (
+                f"Target '{target}' ไม่มี hostname ที่ใช้เปรียบเทียบ allowlist ได้"
+            )
+
         for allowed in session.allowed_targets:
             if self._target_matches(normalized, allowed):
                 return True, "ok"
@@ -76,6 +89,19 @@ class TargetGuardrail:
         t = t.split("/")[0]
         t = self._strip_port(t)
         return t.lower()
+
+    def _is_scheme_only_host(self, host: str) -> bool:
+        """True เมื่อ normalize เหลือแค่ scheme เช่น http: / https: / ftp:
+
+        เกิดเมื่อ URL ผิดรูป (http:/host) หรือใช้ scheme ที่ตัวตัดไม่รู้จัก (ftp://host)
+        ค่านี้ห้ามอยู่ใน allowlist เพราะทุก URL แบบเดียวกันจะยุบเหลือ token เดียวกัน
+        """
+        if not host.endswith(":") or len(host) < 2:
+            return False
+        scheme = host[:-1]
+        if not scheme[0].isalpha():
+            return False
+        return all(c.isalnum() or c in "+.-" for c in scheme)
 
     def _strip_port(self, host: str) -> str:
         """ตัด :port ท้าย host ออก โดยไม่พังกรณี IPv6"""
