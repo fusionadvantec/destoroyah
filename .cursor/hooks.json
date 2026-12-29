@@ -4,8 +4,11 @@
     "beforeShellExecution": [
       {
         "command": "powershell -NoProfile -ExecutionPolicy Bypass -File .cursor/hooks/block-dangerous.ps1",
-        "timeout": 10,
-        "failClosed": true
+        "timeout": 10
+      },
+      {
+        "command": "bash .cursor/hooks/block-dangerous.sh",
+        "timeout": 10
       }
     ]
   }
